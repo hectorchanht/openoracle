@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const script = fileURLToPath(new URL('../scripts/dawn-chrome.mjs', import.meta.url));
@@ -43,4 +44,24 @@ test('the command and the repo root reach the component; default is check', () =
     const r = run(echo, { args });
     assert.deepEqual(JSON.parse(r.stdout.replace('dawn-chrome: OK ', '')), [cmd, root]);
   }
+});
+
+test('no network at all fails, also for sync', () => {
+  const offline = 'data:text/javascript,' + encodeURIComponent("globalThis.fetch = async () => { throw new TypeError('offline'); };");
+  for (const cmd of ['check', 'sync']) {
+    const r = spawnSync(process.execPath, ['--import', offline, script, cmd], { encoding: 'utf8' });
+    assert.notEqual(r.status, 0, cmd);
+    assert.match(r.stderr, /offline/);
+  }
+});
+
+test('a component killed by a signal fails', () => {
+  assert.equal(run("process.kill(process.pid, 'SIGKILL')").status, 1);
+});
+
+test('the fetched component is deleted after the run', () => {
+  const r = run("console.log('dawn-chrome: OK ' + process.argv[1])");
+  const file = r.stdout.trim().replace('dawn-chrome: OK ', '');
+  assert.match(file, /dawn-chrome\.mjs$/);
+  assert.equal(fs.existsSync(path.dirname(file)), false);
 });

@@ -3,7 +3,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { registerHooks } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 // Pages' bundler imports JSON without an import attribute; plain Node needs it wrapped as a module.
 registerHooks({
@@ -74,4 +76,21 @@ test('HEAD on a private path is 404 with no body', async () => {
   const r = await ask('/README.md', 'HEAD');
   assert.equal(r.res.status, 404);
   assert.equal(r.res.body, null);
+});
+
+// The hand-written PRIVATE list above cannot know files added later; this one reads the repo.
+test('no tracked repo-only file is public, and the function sees every path not allowlisted', () => {
+  assert.deepEqual(routes.include, ['/*']);
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+  const repoOnly = files.filter((f) => /^[._]|^(functions|scripts|tests|docs)\/|\.md$|^dawn-publish\.json$/.test(f));
+  assert.ok(repoOnly.includes('.smoke/check-site.py') && repoOnly.includes('README.md'));
+  assert.deepEqual(repoOnly.filter((f) => isPublic('/' + f)), []);
+});
+
+test('other methods on a private path are 404 too', async () => {
+  for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) {
+    const r = await ask('/README.md', method);
+    assert.deepEqual([r.served, r.res.status], [false, 404], method);
+  }
 });

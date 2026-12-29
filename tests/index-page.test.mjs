@@ -51,8 +51,8 @@ test('switching to 繁中 and back swaps copy, pressed state and html lang', () 
 });
 
 // ---- analytics
-function analytics({ store = {}, dnt, beacon = true, blocked = false } = {}) {
-  const sent = [], fetched = [], on = {};
+function analytics({ store = {}, dnt, winDnt, beacon = true, blocked = false, offline = false, width = 320, crypto = globalThis.crypto } = {}) {
+  const sent = [], fetched = [], on = {}, timers = new Map();
   const listen = (type, fn) => { (on[type] ??= []).push(fn); };
   const location = { pathname: '/', host: 'openoracle.dawnstudio.app', href: 'https://openoracle.dawnstudio.app/' };
   const document = { documentElement: { lang: 'en' }, visibilityState: 'visible', addEventListener: listen };
@@ -61,18 +61,18 @@ function analytics({ store = {}, dnt, beacon = true, blocked = false } = {}) {
     setItem: (k, v) => { if (blocked) throw new Error('blocked'); store[k] = v; },
     removeItem: (k) => { if (blocked) throw new Error('blocked'); delete store[k]; },
   };
-  const window = { localStorage, innerWidth: 320, addEventListener: listen, crypto };
+  const window = { localStorage, innerWidth: width, doNotTrack: winDnt, addEventListener: listen, crypto };
   const record = (list) => (url, body) => list.push({ url, ...JSON.parse(body) });
   vm.runInNewContext(analyticsSrc, {
-    window, document, location, crypto, URL, setInterval: () => 1, clearInterval() {},
+    window, document, location, crypto, URL, setInterval: (fn, ms) => { timers.set(timers.size + 1, { fn, ms }); return timers.size; }, clearInterval: (id) => timers.delete(id),
     Blob: class { constructor(parts) { this.text = parts.join(''); } },
     navigator: { doNotTrack: dnt, sendBeacon: (url, blob) => { if (!beacon) return false; record(sent)(url, blob.text); return true; } },
-    fetch: async (url, o) => { record(fetched)(url, o.body); },
+    fetch: async (url, o) => { record(fetched)(url, o.body); if (offline) throw new TypeError('offline'); },
     get DA() { return window.DA; },
   });
   const fire = (type, ev) => (on[type] || []).forEach((fn) => fn(ev));
   const names = (list = sent) => list.flatMap((p) => p.batch.map((e) => e.event));
-  return { DA: window.DA, sent, fetched, store, fire, names, document };
+  return { DA: window.DA, sent, fetched, store, fire, names, document, timers };
 }
 const link = (href, cta) => {
   const el = { href, parentNode: null, getAttribute: (k) => (k === 'data-cta' ? cta ?? null : null) };
@@ -172,4 +172,73 @@ test('clicks: CTA and outbound are tracked, same-site links are not', () => {
   p.DA.flush();
   const got = p.sent[0].batch.slice(2).map((e) => [e.event, e.properties.dest ?? e.properties.cta_id]);
   assert.deepEqual(got, [['outbound', 'dawnstudio.app'], ['cta_click', 'home']]);
+});
+
+test('a click on an element inside a CTA counts for that CTA', () => {
+  const p = analytics();
+  p.fire('click', { target: { parentNode: link('https://openoracle.dawnstudio.app/', 'home'), getAttribute: () => null, closest: () => null } });
+  p.DA.flush();
+  assert.equal(p.sent[0].batch.at(-1).properties.cta_id, 'home');
+});
+
+test('the queue sends itself every five seconds until opt-out', () => {
+  const p = analytics();
+  const [{ fn, ms }] = p.timers.values();
+  assert.equal(ms, 5000);
+  fn();
+  assert.deepEqual(p.names(), ['session_start', 'pageview']);
+  fn();
+  assert.equal(p.sent.length, 1, 'an empty queue sends nothing');
+  p.DA.setOptOut(true);
+  assert.equal(p.timers.size, 0);
+});
+
+test('opting back in tracks again from the next page load, under a new id', () => {
+  const store = { 'dawn-anon-id': 'old' };
+  const p = analytics({ store });
+  p.DA.setOptOut(true);
+  p.DA.setOptOut(false);
+  const next = analytics({ store });
+  next.DA.flush();
+  assert.deepEqual(next.names(), ['session_start', 'pageview']);
+  assert.notEqual(next.sent[0].batch[0].distinct_id, 'old');
+});
+
+test('Do Not Track set on window is honoured too', () => {
+  const p = analytics({ winDnt: '1' });
+  p.DA.flush();
+  assert.equal(p.sent.length + p.fetched.length, 0);
+});
+
+test('events carry the language on screen and the screen class', () => {
+  for (const [width, platform] of [[640, 'mobile'], [641, 'tablet'], [1024, 'tablet'], [1025, 'desktop']]) {
+    const p = analytics({ width });
+    p.document.documentElement.lang = 'zh-Hant';
+    p.DA.track('x'); p.DA.flush();
+    const { properties } = p.sent[0].batch.at(-1);
+    assert.deepEqual([properties.platform, properties.lang], [platform, 'zh-Hant'], String(width));
+  }
+});
+
+test('session length falls in the right bucket', () => {
+  for (const [sec, want] of [[59, '<60'], [60, '60-300'], [300, '300-900'], [900, '>900']]) {
+    const p = analytics();
+    p.DA._state.startedAt = Date.now() - sec * 1000;
+    p.fire('pagehide');
+    // Read from the queue or from what was sent: today session_end never leaves the queue (todo above).
+    const end = [...p.DA._state.queue, ...p.sent.flatMap((x) => x.batch)].find((e) => e.event === 'session_end');
+    assert.equal(end.properties.duration_bucket, want, String(sec));
+  }
+});
+
+test('a browser without randomUUID still gets a v4 id', () => {
+  const p = analytics({ crypto: {} });
+  assert.match(p.store['dawn-anon-id'], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test('being offline throws nothing into the page', async () => {
+  const p = analytics({ beacon: false, offline: true });
+  p.DA.flush();
+  assert.equal(p.fetched.length, 1);
+  await new Promise((done) => setImmediate(done)); // an unhandled rejection here fails the test
 });
