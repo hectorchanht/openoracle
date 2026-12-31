@@ -1,7 +1,8 @@
 {
   "host": "openoracle.dawnstudio.app",
   "functions": [
-    "/api/*"
+    "/api/*",
+    "/mcp"
   ],
   "private": [],
   "public": {}

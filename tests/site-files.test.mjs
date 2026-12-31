@@ -7,7 +7,8 @@ const read = (f) => fs.readFileSync(new URL('../' + f, import.meta.url));
 const json = (f) => JSON.parse(read(f));
 const html = read('index.html').toString(), notFound = read('404.html').toString();
 const manifest = json('site.webmanifest'), origin = 'https://' + json('dawn-publish.json').host;
-const allowed = json('_routes.json').exclude;
+const allowed = json('_routes.json').exclude, functions = json('dawn-publish.json').functions;
+const published = (p) => allowed.includes(p) || functions.some((f) => (f.endsWith('*') ? p.startsWith(f.slice(0, -1)) : p === f));
 
 const attr = (tag, name) => new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1];
 const tags = (doc, name) => doc.match(new RegExp(`<${name}\\b[^>]*>`, 'g')) ?? [];
@@ -20,7 +21,8 @@ test('every same-site address the pages and the manifest use is published', () =
   const refs = [...pages, manifest.start_url, ...manifest.icons.map((i) => i.src)]
     .map((r) => new URL(r, origin)).filter((u) => u.origin === origin).map((u) => u.pathname);
   for (const p of ['/', '/og.png', '/icon-192.png', '/site.webmanifest']) assert.ok(refs.includes(p), `not collected: ${p}`);
-  for (const p of refs) assert.ok(allowed.includes(p), `${p} is used but not on the allowlist`);
+  for (const p of refs) assert.ok(published(p), `${p} is used but neither on the allowlist nor a function`);
+  for (const p of ['/README.md', '/api', '/mcp/x']) assert.equal(published(p), false, p);
 });
 
 test('icons and the share image have the size they declare', () => {

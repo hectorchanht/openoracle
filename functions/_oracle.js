@@ -2,6 +2,7 @@
  *   GET /api/value?id=<id>   exact DawnSci id
  *   GET /api/value?q=<text>  exact symbol (case-sensitive) or exact name, English or Chinese
  *   GET /api/values          every value and every refusal the Oracle holds
+ *   POST /mcp                the same two answers as MCP tools (functions/_mcp.js)
  * Rules:
  *  - Owns no number. Each request reads its owner, https://dawnsci.dawnstudio.app/values.json.
  *  - No value leaves without its label and source; a source file that breaks that is not served (503).
@@ -78,9 +79,9 @@ async function readSource(fetchFn) {
   return checkSource(await res.json());
 }
 
-async function log(fetchFn, fill, endpoint, out) {
+async function log(fetchFn, fill, endpoint, via, out) {
   const properties = {
-    game: 'openoracle', product_type: 'site', endpoint, state: out.state, fill_id: fill.id,
+    game: 'openoracle', product_type: 'site', endpoint, via, state: out.state, fill_id: fill.id,
     value_id: out.value?.id ?? out.refused?.id ?? null, grade: out.label?.grade ?? null, source: out.source?.url ?? null, count: out.values?.length ?? null,
     $ip: '0.0.0.0', $geoip_disable: true, $process_person_profile: false, $lib: 'openoracle-api',
   };
@@ -100,21 +101,17 @@ async function log(fetchFn, fill, endpoint, out) {
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, OPTIONS', 'access-control-allow-headers': 'content-type, accept' };
 const STATUS = { found: 200, refused: 200, ambiguous: 200, list: 200, none: 404, 'bad-request': 400, unreachable: 503 };
 const NEXT = {
-  ambiguous: 'Not an exact name. The Oracle does not pick for you: ask again with ?id=',
+  ambiguous: 'Not an exact name. The Oracle does not pick for you: ask again with the id of a candidate.',
   none: `The Oracle holds no verified value for this, so it gives none. Every id: ${HOME}api/values`,
 };
 
-/** Shared entry of functions/api/value.js and functions/api/values.js. */
-export async function handle(endpoint, request, { fetchFn = (...a) => fetch(...a), version = null } = {}) {
-  const headers = { ...CORS, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(version && { 'x-openoracle-version': version }) };
-  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
-  if (request.method !== 'GET') return new Response(JSON.stringify({ format: FORMAT, state: 'bad-request', error: 'GET only' }), { status: 405, headers: { ...headers, allow: 'GET, OPTIONS' } });
-
-  const params = new URL(request.url).searchParams;
-  const id = (params.get('id') ?? '').trim(), q = (params.get('q') ?? '').trim();
+/** One question, answered and logged: the body every surface sends. endpoint: 'value' | 'values'. via: 'api' | 'mcp'. */
+export async function answer(endpoint, ask, { fetchFn = (...a) => fetch(...a), via }) {
+  const clean = (v) => (typeof v === 'string' ? v.trim() : v == null ? '' : null); // null: not text
+  const id = clean(ask.id), q = clean(ask.q);
   let out;
-  if (endpoint === 'value' && (!id === !q || id.length > MAX_Q || q.length > MAX_Q)) {
-    out = { state: 'bad-request', error: `Send either ?id= or ?q=, at most ${MAX_Q} characters.` };
+  if (endpoint === 'value' && (id === null || q === null || !id === !q || id.length > MAX_Q || q.length > MAX_Q)) {
+    out = { state: 'bad-request', error: `Send either id or q, as text of at most ${MAX_Q} characters.` };
   } else {
     try {
       const data = await readSource(fetchFn);
@@ -127,7 +124,17 @@ export async function handle(endpoint, request, { fetchFn = (...a) => fetch(...a
     }
   }
   const fill = { id: crypto.randomUUID(), at: new Date().toISOString() };
-  fill.logged = await log(fetchFn, fill, endpoint, out);
+  fill.logged = await log(fetchFn, fill, endpoint, via, out);
   const asked = endpoint === 'value' ? { asked: id ? { id } : { q } } : {};
-  return new Response(JSON.stringify({ format: FORMAT, ...asked, ...out, ...(NEXT[out.state] && { next: NEXT[out.state] }), attribution: ATTRIBUTION, fill }), { status: STATUS[out.state], headers });
+  return { format: FORMAT, ...asked, ...out, ...(NEXT[out.state] && { next: NEXT[out.state] }), attribution: ATTRIBUTION, fill };
+}
+
+/** Shared entry of functions/api/value.js and functions/api/values.js. */
+export async function handle(endpoint, request, { fetchFn, version = null } = {}) {
+  const headers = { ...CORS, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(version && { 'x-openoracle-version': version }) };
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
+  if (request.method !== 'GET') return new Response(JSON.stringify({ format: FORMAT, state: 'bad-request', error: 'GET only' }), { status: 405, headers: { ...headers, allow: 'GET, OPTIONS' } });
+  const params = new URL(request.url).searchParams;
+  const body = await answer(endpoint, { id: params.get('id'), q: params.get('q') }, { fetchFn, via: 'api' });
+  return new Response(JSON.stringify(body), { status: STATUS[body.state], headers });
 }

@@ -27,3 +27,7 @@ jobs:
         with: { node-version: 24 }
       - name: This push is deployed and answers what DawnSci holds
         run: node tests/oracle-live.mjs https://openoracle.dawnstudio.app ${{ github.event_name == 'push' && github.sha || '' }}
+      - name: The official MCP SDK clients get the same answers from /mcp
+        run: |
+          npm install --no-save --no-audit --no-fund @modelcontextprotocol/client@2 @modelcontextprotocol/sdk@1
+          node tests/mcp-live.mjs

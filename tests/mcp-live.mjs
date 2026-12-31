@@ -1,0 +1,36 @@
+#!/usr/bin/env node
+// Live check of /mcp with the official MCP SDK clients: node tests/mcp-live.mjs [base]. Exit 1 on any mismatch.
+//   npm install --no-save @modelcontextprotocol/client@2 @modelcontextprotocol/sdk@1
+// v2 speaks 2026-07-28, v1 speaks 2025-11-25. Both must give what /api/value and /api/values give, logged.
+import assert from 'node:assert/strict';
+import * as v2 from '@modelcontextprotocol/client';
+import { Client as V1Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport as V1Transport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+const base = (process.argv[2] || 'https://openoracle.dawnstudio.app').replace(/\/$/, ''), url = new URL(base + '/mcp');
+const api = async (path) => (await fetch(base + path, { signal: AbortSignal.timeout(20000) })).json();
+const same = ({ fill, ...rest }) => rest;
+const ASKS = [[{ id: 'c' }, 'found'], [{ q: 'G' }, 'found'], [{ q: '圓周率' }, 'found'], [{ q: 'speed of light' }, 'ambiguous'], [{ id: 'hubble' }, 'refused'], [{ q: 'newton' }, 'none']];
+const want = await Promise.all(ASKS.map(([args]) => api('/api/value?' + new URLSearchParams(args)))), list = await api('/api/values');
+const info = { name: 'openoracle-live-check', version: '1.0.0' };
+
+for (const [label, client, transport] of [
+  ['SDK v2, 2026-07-28', new v2.Client(info, { versionNegotiation: { mode: { pin: '2026-07-28' } } }), new v2.StreamableHTTPClientTransport(url)],
+  ['SDK v1, 2025-11-25', new V1Client(info), new V1Transport(url)],
+]) {
+  await client.connect(transport);
+  assert.equal(client.getServerVersion()?.name, 'openoracle', label);
+  assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ['get_value', 'list_values'], label);
+  for (const [i, [args, state]] of ASKS.entries()) {
+    const r = await client.callTool({ name: 'get_value', arguments: args }), got = r.structuredContent, name = `${label} ${JSON.stringify(args)}`;
+    assert.deepEqual([got.state, r.isError, got.fill.logged], [state, false, true], name);
+    assert.deepEqual(same(got), same(want[i]), `${name} equals /api/value`);
+    console.log(`ok ${name} -> ${state} ${got.value?.text ?? ''} fill ${got.fill.id}`);
+  }
+  const all = (await client.callTool({ name: 'list_values', arguments: {} })).structuredContent;
+  assert.deepEqual(same(all), same(list), `${label} list_values equals /api/values`);
+  assert.equal(all.fill.logged, true, label);
+  assert.equal((await client.callTool({ name: 'get_value', arguments: {} })).isError, true, `${label}: a call without id or q is an error`);
+  await client.close();
+  console.log(`mcp live ok: ${label}, ${all.values.length} values`);
+}

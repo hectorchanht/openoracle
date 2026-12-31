@@ -4,9 +4,10 @@
 
 OpenOracle：Dawn Studio 項目，創立於 2026-11-21。線上版本：https://openoracle.dawnstudio.app/
 
-狀態：v0 已上線。一個讀取 API 供應 DawnSci 已評級常數，每個值附標籤及來源，每次回答均有紀錄。
+狀態：v0 已上線。讀取 API 及 MCP server 供應 DawnSci 已評級常數，每個值附標籤及來源，每次回答均有紀錄。
 
 - `GET /api/value?id=c`、`GET /api/value?q=G`、`GET /api/values`；用法見 [llms.txt](https://openoracle.dawnstudio.app/llms.txt)。
-- `functions/_oracle.js` — 全部邏輯。此 repo 不存任何數值：每次讀取 https://dawnsci.dawnstudio.app/values.json（edge cache 60 秒）。
+- MCP：`https://openoracle.dawnstudio.app/mcp`（Streamable HTTP，stateless），tools 為 `get_value` 及 `list_values`，答案與 API 相同。`functions/_mcp.js` 只含 protocol。
+- `functions/_oracle.js` — 答案及紀錄邏輯。此 repo 不存任何數值：每次讀取 https://dawnsci.dawnstudio.app/values.json（edge cache 60 秒）。
 - 填入紀錄：每次回答於 Dawn PostHog project 寫入一個 `oracle_fill` event（不含提問文字及 IP）。
-- 測試：`node --test tests/*.test.mjs`（offline，Node ≥ 22.15）；`node tests/oracle-live.mjs`（已 deploy 的 API）。
+- 測試：`node --test tests/*.test.mjs`（offline，Node ≥ 22.15）；`node tests/oracle-live.mjs`（已 deploy 的 API）；`node tests/mcp-live.mjs`（已 deploy 的 MCP server，以官方 SDK client 測試，安裝指令見檔案開首）。
