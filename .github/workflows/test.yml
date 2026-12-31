@@ -1,0 +1,29 @@
+# Tests on every push; on main and once a day, the deployed Oracle API is checked against DawnSci.
+name: test
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '43 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: node --test tests/*.test.mjs
+  live:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: This push is deployed and answers what DawnSci holds
+        run: node tests/oracle-live.mjs https://openoracle.dawnstudio.app ${{ github.event_name == 'push' && github.sha || '' }}

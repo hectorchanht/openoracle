@@ -1,0 +1,159 @@
+// The Oracle API (functions/_oracle.js): right value, label + source on every fill, every fill logged, no guess.
+// Offline: the source and the log are fakes. The live half is tests/oracle-live.mjs.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { handle, resolve, checkSource, SOURCE_URL } from '../functions/_oracle.js';
+import RL from '../functions/_ratelimit.js';
+
+const PAGE = 'https://dawnsci.dawnstudio.app/#c-';
+const L = (en, zh = en) => ({ en, zh });
+const v = (id, symbol, en, zh, value, num, more = {}) => ({ grade: 'A', id, symbol, quantity: L(en, zh), value, num, unit: 'u', exact: true, uncertainty: null,
+  basis: L('basis of ' + id, '依據'), source: 'https://www.nist.gov/' + id, computed: false, checked: '2026-12-06', page: PAGE + id, ...more });
+const DATA = () => ({ format: 'dawnsci.values/v1', checked: '2026-12-06', values: [
+  v('c', 'c', 'Speed of light in vacuum', '真空光速', '299 792 458', 299792458),
+  v('g', 'G', 'Newtonian constant of gravitation', '萬有引力常數', '6.674 30(15) × 10⁻¹¹', 6.6743e-11, { exact: false, uncertainty: L('± 0.000 15') }),
+  v('gn', 'gₙ', 'Standard acceleration of gravity', '標準重力加速度', '9.806 65', 9.80665),
+  v('pi', 'π', 'Pi (circumference ÷ diameter)', '圓周率', '3.141 592…', Math.PI, { source: null, computed: true }),
+], refused: [{ id: 'hubble', quantity: L('Hubble constant H₀', '哈勃常數 H₀'), grade: 'R', why: L('Measurements disagree.', '量度互相矛盾。') }] });
+
+function world({ data = DATA(), source = 200, log = 200 } = {}) {
+  const events = [];
+  const answer = (status, body) => { if (status === 'down') throw new TypeError('network down'); return new Response(JSON.stringify(body), { status }); };
+  const fetchFn = async (url, init) => {
+    if (url === SOURCE_URL) return answer(source, data);
+    assert.equal(new URL(url).host, 'us.i.posthog.com');
+    const res = answer(log, { status: 'Ok' });
+    if (res.ok) events.push(...JSON.parse(init.body).batch);
+    return res;
+  };
+  const get = async (path, method = 'GET') => {
+    const url = 'https://openoracle.dawnstudio.app' + path;
+    const res = await handle(new URL(url).pathname.split('/').pop(), new Request(url, { method }), { fetchFn });
+    const body = await res.text();
+    return { status: res.status, headers: res.headers, body: body && JSON.parse(body) };
+  };
+  return { get, events };
+}
+const noValue = (b) => { assert.equal(b.value, undefined); assert.doesNotMatch(JSON.stringify(b), /299 ?792|6\.6743|9\.806/); };
+
+test('an exact id returns the value with its label and source', async () => {
+  const { status, headers, body } = await world().get('/api/value?id=c');
+  assert.equal(status, 200);
+  assert.equal(headers.get('access-control-allow-origin'), '*');
+  assert.equal(headers.get('cache-control'), 'no-store', 'a cached answer would be a fill nobody logged');
+  assert.deepEqual([body.format, body.state, body.value.number, body.value.text, body.value.unit], ['openoracle.fill/v1', 'found', 299792458, '299 792 458', 'u']);
+  assert.deepEqual(body.label, { grade: 'A', meaning: 'Primary or definitional source', basis: L('basis of c', '依據'), checked: '2026-12-06' });
+  assert.deepEqual(body.source, { owner: 'DawnSci', url: 'https://www.nist.gov/c', computed: false, page: PAGE + 'c' });
+  assert.match(body.attribution, /DawnSci via OpenOracle/);
+});
+
+test('exact symbols and names resolve, in either language', () => {
+  for (const [q, id] of [['G', 'g'], ['gₙ', 'gn'], ['π', 'pi'], ['pi', 'pi'], ['speed of LIGHT  in vacuum', 'c'], ['真空光速', 'c'], ['圓周率', 'pi']])
+    assert.equal(resolve(DATA(), { q }).value?.id, id, q);
+});
+
+test('a symbol keeps its case: "g" is not big G', () => {
+  assert.equal(resolve(DATA(), { q: 'g' }).state, 'none');
+});
+
+test('an inexact name returns candidates and no value, even when only one matches', async () => {
+  for (const [q, ids] of [['speed of light', ['c']], ['gravity', ['gn']], ['光速', ['c']], ['引力', ['g']]]) {
+    const { status, body } = await world().get('/api/value?q=' + encodeURIComponent(q));
+    assert.deepEqual([status, body.state, body.candidates.map((x) => x.id)], [200, 'ambiguous', ids], q);
+    noValue(body);
+  }
+});
+
+test('part of a word is no match: "newton" is not the gravitational constant', async () => {
+  for (const q of ['newton', 'light year', '%', 'capital of France']) {
+    const { status, body } = await world().get('/api/value?q=' + encodeURIComponent(q));
+    assert.deepEqual([status, body.state], [404, 'none'], q);
+    noValue(body);
+  }
+});
+
+test('a refused quantity answers with the reason and no value', async () => {
+  for (const ask of ['id=hubble', 'q=hubble', 'q=Hubble%20constant']) {
+    const { status, body } = await world().get('/api/value?' + ask);
+    assert.deepEqual([status, body.state, body.refused.id, body.why.en], [200, 'refused', 'hubble', 'Measurements disagree.'], ask);
+    noValue(body);
+  }
+});
+
+test('a measured value carries its uncertainty and a cut-off one says so', () => {
+  assert.equal(resolve(DATA(), { id: 'g' }).value.uncertainty.en, '± 0.000 15');
+  assert.deepEqual(['pi', 'c'].map((id) => resolve(DATA(), { id }).value.truncated), [true, false]);
+});
+
+test('/api/values lists every value with label and source, and every refusal', async () => {
+  const { status, body } = await world().get('/api/values');
+  assert.deepEqual([status, body.state, body.values.length, body.refused.length], [200, 'list', 4, 1]);
+  for (const e of body.values) assert.ok(e.label.grade === 'A' && e.label.basis.en && (e.source.url || e.source.computed), e.value.id);
+});
+
+test('every kind of answer is logged once, without the text asked', async () => {
+  for (const [path, state, id] of [['value?id=c', 'found', 'c'], ['value?q=hubble', 'refused', 'hubble'], ['value?q=speed+of+light', 'ambiguous', null],
+    ['value?q=my+private+words', 'none', null], ['value', 'bad-request', null], ['values', 'list', null]]) {
+    const w = world(), { body } = await w.get('/api/' + path);
+    assert.equal(w.events.length, 1, path);
+    const [e] = w.events;
+    assert.deepEqual([e.event, e.properties.state, e.properties.value_id, e.properties.fill_id, body.fill.logged], ['oracle_fill', state, id, body.fill.id, true], path);
+    assert.deepEqual([e.properties.$ip, e.properties.$geoip_disable, e.properties.$process_person_profile], ['0.0.0.0', true, false]);
+    assert.doesNotMatch(JSON.stringify(e), /private|speed/);
+  }
+});
+
+test('a log that is down does not hold back the value, and the answer admits it', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  for (const log of ['down', 500]) {
+    const { status, body } = await world({ log }).get('/api/value?id=c');
+    assert.deepEqual([status, body.value.number, body.fill.logged], [200, 299792458, false], String(log));
+  }
+  assert.equal(console.error.mock.callCount(), 2);
+});
+
+test('a source that is down, broken or unlabelled gives 503 and no value', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const broken = (fn) => { const d = DATA(); fn(d.values[0], d); return { data: d }; };
+  const faults = [{ source: 'down' }, { source: 500 }, { data: { format: 'other' } }, broken((_, d) => { d.values = []; }),
+    broken((e) => { e.source = null; }), broken((e) => { e.source = 'http://x.test'; }), broken((e) => { e.grade = 'B'; }), broken((e) => { delete e.basis; }),
+    broken((e) => { e.exact = false; }), broken((e) => { e.num = null; }), broken((_, d) => { d.refused[0].num = 70; })];
+  for (const [i, f] of faults.entries()) for (const path of ['value?id=c', 'values']) {
+    const { status, body } = await world(f).get('/api/' + path);
+    assert.deepEqual([status, body.state, body.values], [503, 'unreachable', undefined], `fault ${i} ${path}`);
+    noValue(body);
+  }
+  assert.doesNotThrow(() => checkSource(DATA()));
+});
+
+test('bad requests are refused: neither, both, too long, wrong method', async () => {
+  const { get } = world();
+  for (const p of ['', '?id=', '?id=c&q=c', '?q=' + 'x'.repeat(201)]) assert.equal((await get('/api/value' + p)).status, 400, p);
+  assert.equal((await get('/api/value?id=c', 'POST')).status, 405);
+  assert.equal((await get('/api/value?id=c', 'OPTIONS')).status, 204);
+});
+
+test('the 61st request in a minute answers 429 in JSON', async () => {
+  const guard = RL.middleware({ cache: null, now: () => 0 });
+  const hit = () => guard({ request: new Request('https://openoracle.dawnstudio.app/api/value?id=c', { headers: { 'cf-connecting-ip': '1.1.1.1' } }), next: async () => new Response('{}') });
+  for (let i = 0; i < 60; i++) assert.equal((await hit()).status, 200);
+  const res = await hit();
+  assert.equal(res.status, 429);
+  assert.ok(res.headers.get('retry-after'));
+  assert.equal((await res.json()).state, 'rate-limited');
+  assert.match(fs.readFileSync(new URL('../functions/api/_middleware.js', import.meta.url), 'utf8'), /export const onRequest = RL\.middleware\(\)/);
+});
+
+test('the page, llms.txt and publish config match the API', () => {
+  const read = (f) => fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8');
+  const html = read('index.html'), llms = read('llms.txt');
+  const I = JSON.parse(/const I=(\{.*\});\n/.exec(html)[1]);
+  for (const [name, s] of [['static page', html.split('<script>')[0]], ['en', I.en.sections], ['zh', I.zh.sections], ['llms.txt', llms]])
+    for (const p of ['/api/value?id=', '/api/value?q=', '/api/values']) assert.ok(s.includes(p), `${name} documents ${p}`);
+  assert.ok(html.split('<script>')[0].includes(I.en.sections) && html.includes(`<strong id="status">${I.en.status}</strong>`), 'static English equals the switch');
+  assert.match(I.en.status, /v0/); assert.match(I.zh.status, /v0/);
+  assert.doesNotMatch(html, /first release in preparation|首個版本準備中/);
+  assert.ok(JSON.parse(read('dawn-publish.json')).functions.includes('/api/*'));
+  assert.ok(JSON.parse(read('_routes.json')).exclude.includes('/llms.txt'));
+});
