@@ -1,13 +1,27 @@
 #!/usr/bin/env node
-// Live check of /mcp with the official MCP SDK clients: node tests/mcp-live.mjs [base]. Exit 1 on any mismatch.
+// Live check of /mcp with the official MCP SDK clients: node tests/mcp-live.mjs [base] [commit]. Exit 1 on any mismatch.
 //   npm install --no-save @modelcontextprotocol/client@2 @modelcontextprotocol/sdk@1
 // v2 speaks 2026-07-28, v1 speaks 2025-11-25. Both must give what /api/value and /api/values give, logged.
+// With a commit, first waits (up to 2 min) until /mcp reports it five times in a row: a rollout answers from old and new for a while.
 import assert from 'node:assert/strict';
 import * as v2 from '@modelcontextprotocol/client';
 import { Client as V1Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport as V1Transport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-const base = (process.argv[2] || 'https://openoracle.dawnstudio.app').replace(/\/$/, ''), url = new URL(base + '/mcp');
+// Reading a CI log needs a login; an annotation does not.
+process.on('uncaughtException', (e) => {
+  console.error(e);
+  if (process.env.GITHUB_ACTIONS) console.log(`::error title=mcp-live::${String(e?.message ?? e).slice(0, 1500).replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`);
+  process.exit(1);
+});
+
+const base = (process.argv[2] || 'https://openoracle.dawnstudio.app').replace(/\/$/, ''), url = new URL(base + '/mcp'), sha = process.argv[3];
+for (let i = 0, streak = 0; sha && streak < 5; i++) {
+  const seen = await fetch(url, { method: 'OPTIONS' }).then((r) => r.headers.get('x-openoracle-version'), (e) => e.message);
+  streak = seen === sha ? streak + 1 : 0;
+  assert.ok(i < 60, `/mcp never settled on ${sha} (last: ${seen})`);
+  await new Promise((r) => setTimeout(r, streak ? 200 : 2000));
+}
 const api = async (path) => (await fetch(base + path, { signal: AbortSignal.timeout(20000) })).json();
 const same = ({ fill, ...rest }) => rest;
 const ASKS = [[{ id: 'c' }, 'found'], [{ q: 'G' }, 'found'], [{ q: '圓周率' }, 'found'], [{ q: 'speed of light' }, 'ambiguous'], [{ id: 'hubble' }, 'refused'], [{ q: 'newton' }, 'none']];
