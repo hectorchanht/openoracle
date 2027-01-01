@@ -3,9 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { handle, resolve, checkSource, SOURCE_URL } from '../functions/_oracle.js';
+import { handle, resolve, checkSource, checkFacts, SOURCE_URL, FACTS_URL } from '../functions/_oracle.js';
 import RL from '../functions/_ratelimit.js';
 
+const LOG = 'https://us.i.posthog.com/batch/';
 const PAGE = 'https://dawnsci.dawnstudio.app/#c-';
 const L = (en, zh = en) => ({ en, zh });
 const v = (id, symbol, en, zh, value, num, more = {}) => ({ grade: 'A', id, symbol, quantity: L(en, zh), value, num, unit: 'u', exact: true, uncertainty: null,
@@ -17,12 +18,18 @@ const DATA = () => ({ format: 'dawnsci.values/v1', checked: '2026-12-06', values
   v('pi', 'π', 'Pi (circumference ÷ diameter)', '圓周率', '3.141 592…', Math.PI, { source: null, computed: true }),
 ], refused: [{ id: 'hubble', quantity: L('Hubble constant H₀', '哈勃常數 H₀'), grade: 'R', why: L('Measurements disagree.', '量度互相矛盾。') }] });
 
-function world({ data = DATA(), source = 200, log = 200 } = {}) {
-  const events = [];
+const ref = (name, more = {}) => ({ id: 'dawn.canon.' + name, label: 'canon', title: L('Title ' + name, '題'), value: '原文 ' + name, valueLang: 'zh-Hant',
+  source: { url: 'https://dawnstudio.app/canon', section: '前提', owner: 'canon' }, resolve: 'https://dawnstudio.app/canon#:~:text=x', taken: '2026-12-06', corrections: [], ...more });
+const FACTS = () => ({ updated: '2026-12-06', refs: [ref('premise', { gloss: { en: 'Gloss.', of: 'f' } }), ref('plain'), ref('old', { withdrawn: '2026-12-20' })] });
+
+function world({ data = DATA(), source = 200, facts = FACTS(), vehicle = 200, log = 200 } = {}) {
+  const events = [], reads = [];
   const answer = (status, body) => { if (status === 'down') throw new TypeError('network down'); return new Response(JSON.stringify(body), { status }); };
   const fetchFn = async (url, init) => {
+    if (url !== LOG) reads.push(url);
     if (url === SOURCE_URL) return answer(source, data);
-    assert.equal(new URL(url).host, 'us.i.posthog.com');
+    if (url === FACTS_URL) return answer(vehicle, facts);
+    assert.equal(url, LOG);
     const res = answer(log, { status: 'Ok' });
     if (res.ok) events.push(...JSON.parse(init.body).batch);
     return res;
@@ -33,7 +40,7 @@ function world({ data = DATA(), source = 200, log = 200 } = {}) {
     const body = await res.text();
     return { status: res.status, headers: res.headers, body: body && JSON.parse(body) };
   };
-  return { get, events };
+  return { get, events, reads };
 }
 const noValue = (b) => { assert.equal(b.value, undefined); assert.doesNotMatch(JSON.stringify(b), /299 ?792|6\.6743|9\.806/); };
 
@@ -94,7 +101,8 @@ test('/api/values lists every value with label and source, and every refusal', a
 
 test('every kind of answer is logged once, without the text asked', async () => {
   for (const [path, state, id] of [['value?id=c', 'found', 'c'], ['value?q=hubble', 'refused', 'hubble'], ['value?q=speed+of+light', 'ambiguous', null],
-    ['value?q=my+private+words', 'none', null], ['value', 'bad-request', null], ['values', 'list', null]]) {
+    ['value?q=my+private+words', 'none', null], ['value', 'bad-request', null], ['values', 'list', null],
+    ['value?id=dawn.canon.premise', 'found', 'dawn.canon.premise'], ['value?id=dawn.canon.old', 'refused', 'dawn.canon.old'], ['value?id=dawn.canon.private', 'none', null]]) {
     const w = world(), { body } = await w.get('/api/' + path);
     assert.equal(w.events.length, 1, path);
     const [e] = w.events;
@@ -127,6 +135,47 @@ test('a source that is down, broken or unlabelled gives 503 and no value', async
   assert.doesNotThrow(() => checkSource(DATA()));
 });
 
+test('an OpenVehicle id returns the fact word for word, with its label and source', async () => {
+  const w = world(), { status, body } = await w.get('/api/value?id=dawn.canon.premise');
+  assert.deepEqual([status, body.state, body.asked], [200, 'found', { id: 'dawn.canon.premise' }]);
+  assert.deepEqual(body.value, { id: 'dawn.canon.premise', name: L('Title premise', '題'), text: '原文 premise', lang: 'zh-Hant', gloss: { en: 'Gloss.' } });
+  assert.deepEqual([body.label.grade, body.label.checked], ['canon', '2026-12-06']);
+  for (const l of ['en', 'zh']) assert.match(body.label.basis[l], /前提/);
+  assert.deepEqual(body.source, { owner: 'OpenVehicle', url: 'https://dawnstudio.app/canon#:~:text=x', computed: false, page: 'https://openvehicle.dawnstudio.app/?ref=dawn.canon.premise' });
+  assert.match(body.attribution, /^OpenVehicle via OpenOracle/);
+  assert.deepEqual([w.events[0].properties.grade, w.events[0].properties.source], ['canon', body.source.url]);
+  assert.deepEqual(w.reads, [FACTS_URL], 'a fact reads its owner only, once per request');
+  assert.equal((await w.get('/api/value?id=dawn.canon.plain')).body.value.gloss, null);
+});
+
+test('a fact answers to its exact id only', async () => {
+  for (const id of ['dawn.canon.prem', 'dawn.canon.Premise', 'dawn.', 'dawn.canon.premise.x']) {
+    const { status, body } = await world().get('/api/value?id=' + id);
+    assert.deepEqual([status, body.state, body.value], [404, 'none', undefined], id);
+    assert.ok(body.next.includes(FACTS_URL), 'says where the ids are');
+  }
+});
+
+test('a fact that left canon is refused with the date and without its text', async () => {
+  const { status, body } = await world().get('/api/value?id=dawn.canon.old');
+  assert.deepEqual([status, body.state, body.refused.id, body.value], [200, 'refused', 'dawn.canon.old', undefined]);
+  for (const l of ['en', 'zh']) assert.match(body.why[l], /2026-12-20/);
+  assert.doesNotMatch(JSON.stringify(body), /原文/);
+});
+
+test('OpenVehicle down or unlabelled: no fact, and the numbers still answer; the same the other way', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const broken = (more) => ({ facts: { refs: [ref('premise'), ref('bad', more)] } });
+  for (const [i, f] of [{ vehicle: 'down' }, { vehicle: 500 }, { facts: { refs: [] } }, { facts: {} }, broken({ label: 'draft' }), broken({ label: undefined }), broken({ value: ' ' }),
+    broken({ source: null }), broken({ resolve: 'http://x.test' }), broken({ taken: null }), broken({ gloss: {} }), broken({ id: 'c' })].entries()) {
+    const w = world(f), { status, body } = await w.get('/api/value?id=dawn.canon.premise');
+    assert.deepEqual([status, body.state, body.value, body.fill.logged], [503, 'unreachable', undefined, true], `fault ${i}`);
+    assert.equal((await w.get('/api/value?id=c')).status, 200, `fault ${i}: numbers still answer`);
+  }
+  assert.equal((await world({ source: 'down' }).get('/api/value?id=dawn.canon.premise')).status, 200);
+  assert.doesNotThrow(() => checkFacts(FACTS()));
+});
+
 test('bad requests are refused: neither, both, too long, wrong method', async () => {
   const { get } = world();
   for (const p of ['', '?id=', '?id=c&q=c', '?q=' + 'x'.repeat(201)]) assert.equal((await get('/api/value' + p)).status, 400, p);
@@ -150,7 +199,7 @@ test('the page, llms.txt and publish config match the API', () => {
   const html = read('index.html'), llms = read('llms.txt');
   const I = JSON.parse(/const I=(\{.*\});\n/.exec(html)[1]);
   for (const [name, s] of [['static page', html.split('<script>')[0]], ['en', I.en.sections], ['zh', I.zh.sections], ['llms.txt', llms]])
-    for (const p of ['/api/value?id=', '/api/value?q=', '/api/values']) assert.ok(s.includes(p), `${name} documents ${p}`);
+    for (const p of ['/api/value?id=', '/api/value?id=dawn.', '/api/value?q=', '/api/values', FACTS_URL]) assert.ok(s.includes(p), `${name} documents ${p}`);
   assert.ok(html.split('<script>')[0].includes(I.en.sections) && html.includes(`<strong id="status">${I.en.status}</strong>`), 'static English equals the switch');
   assert.match(I.en.status, /v0/); assert.match(I.zh.status, /v0/);
   assert.doesNotMatch(html, /first release in preparation|首個版本準備中/);

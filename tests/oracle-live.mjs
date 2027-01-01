@@ -2,7 +2,7 @@
 // Live smoke of the deployed Oracle: node tests/oracle-live.mjs [base] [commit]. Exit 1 on any mismatch.
 // With a commit, first waits (up to 10 min) until the deployment reports it.
 import assert from 'node:assert/strict';
-import { SOURCE_URL, resolve } from '../functions/_oracle.js';
+import { SOURCE_URL, FACTS_URL, resolve, resolveFact } from '../functions/_oracle.js';
 
 const base = (process.argv[2] || 'https://openoracle.dawnstudio.app').replace(/\/$/, ''), sha = process.argv[3];
 const get = async (path) => { const res = await fetch(base + path, { signal: AbortSignal.timeout(20000) }); return { res, body: await res.json().catch(() => ({})) }; };
@@ -24,5 +24,14 @@ for (const [query, status, ask] of [['id=c', 200, { id: 'c' }], ['q=G', 200, { q
   for (const k of Object.keys(want)) assert.deepEqual(r.body[k], want[k], `${query}: ${k}`);
   assert.equal(r.body.fill.logged, true, `${query} was logged`);
   console.log(`ok ${query} -> ${r.body.state} ${r.body.value?.text ?? ''} fill ${r.body.fill.id}`);
+}
+const facts = await (await fetch(FACTS_URL)).json(), live = facts.refs.filter((r) => !r.withdrawn);
+assert.ok(live.length > 0, 'OpenVehicle holds at least one fact');
+for (const id of [live[0].id, live.at(-1).id, 'dawn.canon.no-such-fact']) {
+  const r = await get('/api/value?id=' + encodeURIComponent(id)), want = resolveFact(facts, id);
+  assert.equal(r.res.status, want.state === 'none' ? 404 : 200, id);
+  for (const k of Object.keys(want)) assert.deepEqual(r.body[k], want[k], `${id}: ${k}`);
+  assert.equal(r.body.fill.logged, true, `${id} was logged`);
+  console.log(`ok ${id} -> ${r.body.state} ${r.body.label?.grade ?? ''} ${r.body.source?.url ?? ''} fill ${r.body.fill.id}`);
 }
 console.log(`live ok: ${body.values.length} values, version ${res.headers.get('x-openoracle-version')}`);

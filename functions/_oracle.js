@@ -1,19 +1,21 @@
 /* OpenOracle v0 — one read API over Dawn's canonical values.
- *   GET /api/value?id=<id>   exact DawnSci id
+ *   GET /api/value?id=<id>   exact id: a DawnSci value ("c") or an OpenVehicle reference ("dawn.canon.premise")
  *   GET /api/value?q=<text>  exact symbol (case-sensitive) or exact name, English or Chinese
- *   GET /api/values          every value and every refusal the Oracle holds
+ *   GET /api/values          every DawnSci value and refusal
  *   POST /mcp                the same two answers as MCP tools (functions/_mcp.js)
  * Rules:
- *  - Owns no number. Each request reads its owner, https://dawnsci.dawnstudio.app/values.json.
+ *  - Owns no value. Each request reads the owner: DawnSci for numbers, OpenVehicle for facts from Dawn canon.
+ *    One question reads one owner, so a fault at one never stops the other.
  *  - No value leaves without its label and source; a source file that breaks that is not served (503).
  *  - Never picks for the caller. An inexact name returns candidates, without their values.
  *  - Every answer is logged as one `oracle_fill` event before it is sent, and says whether that worked
  *    (fill.logged). The log holds what was answered, never the text asked or who asked.
  */
 export const SOURCE_URL = 'https://dawnsci.dawnstudio.app/values.json';
+export const FACTS_URL = 'https://openvehicle.dawnstudio.app/refs.json';
 export const FORMAT = 'openoracle.fill/v1';
 const HOME = 'https://openoracle.dawnstudio.app/';
-const ATTRIBUTION = `DawnSci via OpenOracle, Dawn Studio (${HOME})`;
+const attribution = (owner) => `${owner} via OpenOracle, Dawn Studio (${HOME})`;
 const GRADE_A = 'Primary or definitional source';
 const MAX_Q = 200;
 const SOURCE_TTL = 60; // seconds the edge may reuse one read of the source
@@ -37,6 +39,37 @@ export function checkSource(data) {
   }
   for (const r of data.refused) if (!text(r.id) || !both(r.quantity) || !both(r.why) || 'value' in r || 'num' in r) throw new Error(`source refusal "${r.id}" is malformed`);
   return data;
+}
+
+/** OpenVehicle ids start with "dawn."; DawnSci ids hold no dot. */
+export const isFact = (id) => /^dawn\./.test(id ?? '');
+const https = (v) => typeof v === 'string' && v.startsWith('https://');
+
+/** Throws unless every OpenVehicle reference carries its truth label, its source and its citation link. */
+export function checkFacts(data) {
+  if (!Array.isArray(data?.refs) || !data.refs.length) throw new Error('OpenVehicle sent no references');
+  for (const r of data.refs) {
+    const good = isFact(r?.id) && r.label === 'canon' && both(r.title) && text(r.value) && text(r.valueLang) && https(r.source?.url) && text(r.source.section)
+      && https(r.resolve) && text(r.taken) && (r.gloss === undefined || text(r.gloss?.en)) && (r.withdrawn === undefined || text(r.withdrawn));
+    if (!good) throw new Error(`OpenVehicle reference "${r?.id}" lacks its label or source`);
+  }
+  return data;
+}
+
+/** One exact id against the OpenVehicle references. A section that left canon is refused: its old text is no longer a fact. */
+export function resolveFact(data, id) {
+  const r = data.refs.find((e) => e.id === id);
+  if (!r) return { state: 'none' };
+  const page = `https://openvehicle.dawnstudio.app/?ref=${encodeURIComponent(id)}`;
+  if (r.withdrawn) return { state: 'refused', refused: { id, name: r.title }, why: {
+    en: `This section left Dawn canon on ${r.withdrawn}. Its last text and history: ${page}`, zh: `此節已於 ${r.withdrawn} 離開 Dawn canon。最後文字及更正紀錄：${page}` } };
+  return {
+    state: 'found',
+    value: { id, name: r.title, text: r.value, lang: r.valueLang, gloss: r.gloss ? { en: r.gloss.en } : null },
+    label: { grade: r.label, meaning: 'Dawn canon, quoted word for word', checked: r.taken,
+      basis: { en: `Section “${r.source.section}” of Dawn canon; any gloss is OpenVehicle’s translation`, zh: `Dawn canon「${r.source.section}」一節；gloss 為 OpenVehicle 譯文` } },
+    source: { owner: 'OpenVehicle', url: r.resolve, computed: false, page },
+  };
 }
 
 const fold = (s) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -73,10 +106,10 @@ export function resolve(data, { id, q }) {
   return r ? refused(r) : { state: 'none' };
 }
 
-async function readSource(fetchFn) {
-  const res = await fetchFn(SOURCE_URL, { signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS), cf: { cacheTtlByStatus: { '200-299': SOURCE_TTL, '300-599': 0 }, cacheEverything: true } });
+async function readSource(fetchFn, url, check) {
+  const res = await fetchFn(url, { signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS), cf: { cacheTtlByStatus: { '200-299': SOURCE_TTL, '300-599': 0 }, cacheEverything: true } });
   if (!res.ok) throw new Error(`source answered HTTP ${res.status}`);
-  return checkSource(await res.json());
+  return check(await res.json());
 }
 
 async function log(fetchFn, fill, endpoint, via, out) {
@@ -102,20 +135,22 @@ const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods
 const STATUS = { found: 200, refused: 200, ambiguous: 200, list: 200, none: 404, 'bad-request': 400, unreachable: 503 };
 const NEXT = {
   ambiguous: 'Not an exact name. The Oracle does not pick for you: ask again with the id of a candidate.',
-  none: `The Oracle holds no verified value for this, so it gives none. Every id: ${HOME}api/values`,
+  none: `The Oracle holds no verified value for this, so it gives none. Ids of numbers: ${HOME}api/values. Ids of facts: ${FACTS_URL}`,
 };
 
 /** One question, answered and logged: the body every surface sends. endpoint: 'value' | 'values'. via: 'api' | 'mcp'. */
 export async function answer(endpoint, ask, { fetchFn = (...a) => fetch(...a), via }) {
   const clean = (v) => (typeof v === 'string' ? v.trim() : v == null ? '' : null); // null: not text
   const id = clean(ask.id), q = clean(ask.q);
+  const fact = endpoint === 'value' && isFact(id);
   let out;
   if (endpoint === 'value' && (id === null || q === null || !id === !q || id.length > MAX_Q || q.length > MAX_Q)) {
     out = { state: 'bad-request', error: `Send either id or q, as text of at most ${MAX_Q} characters.` };
   } else {
     try {
-      const data = await readSource(fetchFn);
-      out = endpoint === 'values'
+      const data = fact ? await readSource(fetchFn, FACTS_URL, checkFacts) : await readSource(fetchFn, SOURCE_URL, checkSource);
+      if (fact) out = resolveFact(data, id);
+      else out = endpoint === 'values'
         ? { state: 'list', values: data.values.map((v) => { const { state, ...rest } = found(v); return rest; }), refused: data.refused.map((r) => ({ ...card(r), why: r.why })) }
         : resolve(data, { id, q });
     } catch (e) {
@@ -126,7 +161,7 @@ export async function answer(endpoint, ask, { fetchFn = (...a) => fetch(...a), v
   const fill = { id: crypto.randomUUID(), at: new Date().toISOString() };
   fill.logged = await log(fetchFn, fill, endpoint, via, out);
   const asked = endpoint === 'value' ? { asked: id ? { id } : { q } } : {};
-  return { format: FORMAT, ...asked, ...out, ...(NEXT[out.state] && { next: NEXT[out.state] }), attribution: ATTRIBUTION, fill };
+  return { format: FORMAT, ...asked, ...out, ...(NEXT[out.state] && { next: NEXT[out.state] }), attribution: attribution(fact ? 'OpenVehicle' : 'DawnSci'), fill };
 }
 
 /** Shared entry of functions/api/value.js and functions/api/values.js. */

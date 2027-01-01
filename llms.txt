@@ -1,14 +1,15 @@
 # OpenOracle
 
-> One read API for Dawn's canonical values. Every value comes with its label and source, or the Oracle says it has none. Free, no key, no account, CORS open. Today it holds the physical constants, units and mathematics that DawnSci has graded.
+> One read API for Dawn's canonical values. Every value comes with its label and source, or the Oracle says it has none. Free, no key, no account, CORS open. Today it holds the physical constants, units and mathematics that DawnSci has graded, and the facts from Dawn canon that OpenVehicle keeps.
 
-Call it before you state a constant from memory.
+Call it before you state a constant or a fact about Dawn from memory.
 
 ## API
 
 - `GET https://openoracle.dawnstudio.app/api/value?id=<id>`: one value by its exact id, for example `?id=c`.
-- `GET https://openoracle.dawnstudio.app/api/value?q=<text>`: one value by its exact symbol (case-sensitive: `G` is not `g`) or its full name, English or Chinese.
-- `GET https://openoracle.dawnstudio.app/api/values`: every value and every refusal, with ids.
+- `GET https://openoracle.dawnstudio.app/api/value?id=dawn.<area>.<name>`: one fact by its exact OpenVehicle id, for example `?id=dawn.canon.premise`. Every id: https://openvehicle.dawnstudio.app/refs.json. To find a fact by its words, use OpenVehicle `/api/check`.
+- `GET https://openoracle.dawnstudio.app/api/value?q=<text>`: one constant by its exact symbol (case-sensitive: `G` is not `g`) or its full name, English or Chinese.
+- `GET https://openoracle.dawnstudio.app/api/values`: every constant and every refusal, with ids.
 
 ## MCP
 
@@ -24,8 +25,9 @@ Remote MCP server: `https://openoracle.dawnstudio.app/mcp` (Streamable HTTP, sta
 Answers are JSON, `format: "openoracle.fill/v1"`. Read `state` first:
 
 - `found` (200): `value {id, symbol, name{en,zh}, text, number, unit, exact, truncated, uncertainty}`, `label {grade, meaning, basis{en,zh}, checked}`, `source {owner, url, computed, page}`. `url` is null when `computed` is true; the basis then says how. `truncated: true` means the digits go on.
+  For a fact: `value {id, name{en,zh}, text, lang, gloss{en}}`, without symbol, number or unit. `text` is canon word for word; `gloss` is OpenVehicle's translation or null. `label.grade` is `canon`, `label.checked` is the day the text was quoted, `source.owner` is `OpenVehicle`, and `source.url` opens the section in canon.
 - `ambiguous` (200): the name was not exact. `candidates` lists ids and names without values. Ask again with `?id=`.
-- `refused` (200): no primary source settles this quantity. `why {en,zh}` gives the reason. Report the refusal; do not fill in a number.
+- `refused` (200): no primary source settles this quantity, or the fact has left canon. `why {en,zh}` gives the reason. Report the refusal; do not fill in a value.
 - `none` (404): the Oracle does not hold it. Say so; do not guess.
 - `bad-request` (400), `rate-limited` (429, see `Retry-After`; 60 calls a minute per IP address, API and MCP together), `unreachable` (503, no value given).
 
@@ -38,5 +40,5 @@ Every answer above, except `rate-limited`, is logged as one event under `fill.id
 ## Siblings
 
 - [DawnSci](https://dawnsci.dawnstudio.app/llms.txt): owns these numbers; also a CLI and an MCP server.
-- [OpenVehicle](https://openvehicle.dawnstudio.app/llms.txt): facts from Dawn canon, by API and MCP.
+- [OpenVehicle](https://openvehicle.dawnstudio.app/llms.txt): owns these facts; also finds the reference for a claim, with a live check against canon, by API and MCP.
 - [Source code](https://github.com/hectorchanht/openoracle)
