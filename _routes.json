@@ -14,6 +14,7 @@
     "/icon-192.png",
     "/llms.txt",
     "/og.png",
-    "/site.webmanifest"
+    "/site.webmanifest",
+    "/sw.js"
   ]
 }
