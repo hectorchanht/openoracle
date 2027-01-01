@@ -24,7 +24,7 @@ for (let i = 0, streak = 0; sha && streak < 5; i++) {
 }
 const api = async (path) => (await fetch(base + path, { signal: AbortSignal.timeout(20000) })).json();
 const same = ({ fill, ...rest }) => rest;
-const ASKS = [[{ id: 'c' }, 'found'], [{ id: 'dawn.canon.premise' }, 'found'], [{ q: 'G' }, 'found'], [{ q: '圓周率' }, 'found'], [{ q: 'speed of light' }, 'ambiguous'], [{ id: 'hubble' }, 'refused'], [{ q: 'newton' }, 'none']];
+const ASKS = [[{ id: 'c' }, 'found'], [{ id: 'dawn.canon.premise' }, 'found'], [{ id: 'product.openoracle' }, 'found'], [{ id: 'product.no-such-product' }, 'none'], [{ q: 'G' }, 'found'], [{ q: '圓周率' }, 'found'], [{ q: 'speed of light' }, 'ambiguous'], [{ id: 'hubble' }, 'refused'], [{ q: 'newton' }, 'none']];
 const want = await Promise.all(ASKS.map(([args]) => api('/api/value?' + new URLSearchParams(args)))), list = await api('/api/values');
 const info = { name: 'openoracle-live-check', version: '1.0.0' };
 
@@ -39,7 +39,7 @@ for (const [label, client, transport] of [
     const r = await client.callTool({ name: 'get_value', arguments: args }), got = r.structuredContent, name = `${label} ${JSON.stringify(args)}`;
     assert.deepEqual([got.state, r.isError, got.fill.logged], [state, false, true], name);
     assert.deepEqual(same(got), same(want[i]), `${name} equals /api/value`);
-    console.log(`ok ${name} -> ${state} ${got.value?.text ?? ''} fill ${got.fill.id}`);
+    console.log(`ok ${name} -> ${state} ${got.value?.text ?? got.value?.name.en ?? ''} fill ${got.fill.id}`);
   }
   const all = (await client.callTool({ name: 'list_values', arguments: {} })).structuredContent;
   assert.deepEqual(same(all), same(list), `${label} list_values equals /api/values`);

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { handle, resolve, checkSource, checkFacts, SOURCE_URL, FACTS_URL } from '../functions/_oracle.js';
+import { handle, resolve, checkSource, checkFacts, checkProducts, SOURCE_URL, FACTS_URL, PRODUCTS_URL } from '../functions/_oracle.js';
 import RL from '../functions/_ratelimit.js';
 
 const LOG = 'https://us.i.posthog.com/batch/';
@@ -22,13 +22,18 @@ const ref = (name, more = {}) => ({ id: 'dawn.canon.' + name, label: 'canon', ti
   source: { url: 'https://dawnstudio.app/canon', section: '前提', owner: 'canon' }, resolve: 'https://dawnstudio.app/canon#:~:text=x', taken: '2026-12-06', corrections: [], ...more });
 const FACTS = () => ({ updated: '2026-12-06', refs: [ref('premise', { gloss: { en: 'Gloss.', of: 'f' } }), ref('plain'), ref('old', { withdrawn: '2026-12-20' })] });
 
-function world({ data = DATA(), source = 200, facts = FACTS(), vehicle = 200, log = 200 } = {}) {
+const product = (slug, more = {}) => ({ slug, name: 'Name ' + slug, status: 'live', url: `https://${slug}.test/`, descEn: 'About ' + slug, descZh: '簡介 ' + slug,
+  keys: 'hidden-keys', source: 'hidden-source', ...more });
+const PRODUCTS = () => ({ about: 'hidden-about', statuses: { live: 'shipped and usable', building: 'not out yet' }, products: [product('one'), product('two', { zh: '二', status: 'building' })] });
+
+function world({ data = DATA(), source = 200, facts = FACTS(), vehicle = 200, products = PRODUCTS(), registry = 200, log = 200 } = {}) {
   const events = [], reads = [];
   const answer = (status, body) => { if (status === 'down') throw new TypeError('network down'); return new Response(JSON.stringify(body), { status }); };
   const fetchFn = async (url, init) => {
     if (url !== LOG) reads.push(url);
     if (url === SOURCE_URL) return answer(source, data);
     if (url === FACTS_URL) return answer(vehicle, facts);
+    if (url === PRODUCTS_URL) return answer(registry, products);
     assert.equal(url, LOG);
     const res = answer(log, { status: 'Ok' });
     if (res.ok) events.push(...JSON.parse(init.body).batch);
@@ -102,7 +107,8 @@ test('/api/values lists every value with label and source, and every refusal', a
 test('every kind of answer is logged once, without the text asked', async () => {
   for (const [path, state, id] of [['value?id=c', 'found', 'c'], ['value?q=hubble', 'refused', 'hubble'], ['value?q=speed+of+light', 'ambiguous', null],
     ['value?q=my+private+words', 'none', null], ['value', 'bad-request', null], ['values', 'list', null],
-    ['value?id=dawn.canon.premise', 'found', 'dawn.canon.premise'], ['value?id=dawn.canon.old', 'refused', 'dawn.canon.old'], ['value?id=dawn.canon.private', 'none', null]]) {
+    ['value?id=dawn.canon.premise', 'found', 'dawn.canon.premise'], ['value?id=dawn.canon.old', 'refused', 'dawn.canon.old'], ['value?id=dawn.canon.private', 'none', null],
+    ['value?id=product.one', 'found', 'product.one'], ['value?id=product.private', 'none', null]]) {
     const w = world(), { body } = await w.get('/api/' + path);
     assert.equal(w.events.length, 1, path);
     const [e] = w.events;
@@ -176,6 +182,41 @@ test('OpenVehicle down or unlabelled: no fact, and the numbers still answer; the
   assert.doesNotThrow(() => checkFacts(FACTS()));
 });
 
+test('a product id returns the registry entry with its label and source, and no other field', async () => {
+  const w = world(), { status, body } = await w.get('/api/value?id=product.two');
+  assert.deepEqual([status, body.state, body.asked], [200, 'found', { id: 'product.two' }]);
+  assert.deepEqual(body.value, { id: 'product.two', name: L('Name two', '二'), description: L('About two', '簡介 two'), status: 'building', statusMeaning: 'not out yet', url: 'https://two.test/' });
+  assert.deepEqual([body.label.grade, body.label.checked], ['registry', null], 'the registry gives no date, so none is claimed');
+  for (const l of ['en', 'zh']) assert.match(body.label.basis[l], /two/);
+  assert.deepEqual(body.source, { owner: 'Dawn product registry', url: PRODUCTS_URL, computed: false, page: null });
+  assert.match(body.attribution, /^Dawn product registry via OpenOracle/);
+  assert.doesNotMatch(JSON.stringify(body), /hidden/);
+  assert.deepEqual([w.events[0].properties.grade, w.events[0].properties.source], ['registry', PRODUCTS_URL]);
+  assert.deepEqual(w.reads, [PRODUCTS_URL], 'a product reads its owner only, once per request');
+  assert.deepEqual((await w.get('/api/value?id=product.one')).body.value.name, L('Name one'), 'one name serves both languages');
+});
+
+test('a product answers to its exact id only', async () => {
+  for (const id of ['product.', 'product.tw', 'product.Two', 'product.two.x', 'product', 'two']) {
+    const { status, body } = await world().get('/api/value?id=' + id);
+    assert.deepEqual([status, body.state, body.value], [404, 'none', undefined], id);
+    assert.ok(body.next.includes(PRODUCTS_URL), 'says where the slugs are');
+  }
+});
+
+test('the registry down or malformed: no product, and the other owners still answer', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const broken = (more) => ({ products: { ...PRODUCTS(), products: [product('one'), product('bad', more)] } });
+  for (const [i, f] of [{ registry: 'down' }, { registry: 500 }, { products: {} }, { products: { ...PRODUCTS(), products: [] } }, { products: { products: [product('one')] } },
+    broken({ slug: 'one' }), broken({ name: '' }), broken({ zh: '' }), broken({ descEn: null }), broken({ descZh: undefined }), broken({ url: 'http://x.test' }), broken({ status: 'secret' }), broken({ status: 'toString' })].entries()) {
+    const w = world(f), { status, body } = await w.get('/api/value?id=product.one');
+    assert.deepEqual([status, body.state, body.value, body.fill.logged], [503, 'unreachable', undefined, true], `fault ${i}`);
+    for (const id of ['c', 'dawn.canon.premise']) assert.equal((await w.get('/api/value?id=' + id)).status, 200, `fault ${i}: ${id} still answers`);
+  }
+  assert.equal((await world({ source: 'down', vehicle: 'down' }).get('/api/value?id=product.one')).status, 200);
+  assert.doesNotThrow(() => checkProducts(PRODUCTS()));
+});
+
 test('bad requests are refused: neither, both, too long, wrong method', async () => {
   const { get } = world();
   for (const p of ['', '?id=', '?id=c&q=c', '?q=' + 'x'.repeat(201)]) assert.equal((await get('/api/value' + p)).status, 400, p);
@@ -199,7 +240,7 @@ test('the page, llms.txt and publish config match the API', () => {
   const html = read('index.html'), llms = read('llms.txt');
   const I = JSON.parse(/const I=(\{.*\});\n/.exec(html)[1]);
   for (const [name, s] of [['static page', html.split('<script>')[0]], ['en', I.en.sections], ['zh', I.zh.sections], ['llms.txt', llms]])
-    for (const p of ['/api/value?id=', '/api/value?id=dawn.', '/api/value?q=', '/api/values', FACTS_URL]) assert.ok(s.includes(p), `${name} documents ${p}`);
+    for (const p of ['/api/value?id=', '/api/value?id=dawn.', '/api/value?id=product.', '/api/value?q=', '/api/values', FACTS_URL, PRODUCTS_URL]) assert.ok(s.includes(p), `${name} documents ${p}`);
   assert.ok(html.split('<script>')[0].includes(I.en.sections) && html.includes(`<strong id="status">${I.en.status}</strong>`), 'static English equals the switch');
   assert.match(I.en.status, /v0/); assert.match(I.zh.status, /v0/);
   assert.doesNotMatch(html, /first release in preparation|首個版本準備中/);

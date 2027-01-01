@@ -1,10 +1,12 @@
 /* OpenOracle v0 — one read API over Dawn's canonical values.
- *   GET /api/value?id=<id>   exact id: a DawnSci value ("c") or an OpenVehicle reference ("dawn.canon.premise")
+ *   GET /api/value?id=<id>   exact id: a DawnSci value ("c"), an OpenVehicle reference ("dawn.canon.premise")
+ *                            or a product of the Dawn product registry ("product.openoracle")
  *   GET /api/value?q=<text>  exact symbol (case-sensitive) or exact name, English or Chinese
  *   GET /api/values          every DawnSci value and refusal
  *   POST /mcp                the same two answers as MCP tools (functions/_mcp.js)
  * Rules:
- *  - Owns no value. Each request reads the owner: DawnSci for numbers, OpenVehicle for facts from Dawn canon.
+ *  - Owns no value. Each request reads the owner: DawnSci for numbers, OpenVehicle for facts from Dawn canon,
+ *    the product registry for products.
  *    One question reads one owner, so a fault at one never stops the other.
  *  - No value leaves without its label and source; a source file that breaks that is not served (503).
  *  - Never picks for the caller. An inexact name returns candidates, without their values.
@@ -13,6 +15,8 @@
  */
 export const SOURCE_URL = 'https://dawnsci.dawnstudio.app/values.json';
 export const FACTS_URL = 'https://openvehicle.dawnstudio.app/refs.json';
+/** The Dawn product registry; the same URL OpenCanon's read('registry') reads. */
+export const PRODUCTS_URL = 'https://dawnstudio.app/products.json';
 export const FORMAT = 'openoracle.fill/v1';
 const HOME = 'https://openoracle.dawnstudio.app/';
 const attribution = (owner) => `${owner} via OpenOracle, Dawn Studio (${HOME})`;
@@ -69,6 +73,35 @@ export function resolveFact(data, id) {
     label: { grade: r.label, meaning: 'Dawn canon, quoted word for word', checked: r.taken,
       basis: { en: `Section “${r.source.section}” of Dawn canon; any gloss is OpenVehicle’s translation`, zh: `Dawn canon「${r.source.section}」一節；gloss 為 OpenVehicle 譯文` } },
     source: { owner: 'OpenVehicle', url: r.resolve, computed: false, page },
+  };
+}
+
+/** Registry ids are "product." + the registry's own slug. DawnSci ids hold no dot, OpenVehicle ids start with "dawn.". */
+export const isProduct = (id) => /^product\./.test(id ?? '');
+
+/** Throws unless every product carries the public fields served here and a status the registry defines. */
+export function checkProducts(data) {
+  if (!Array.isArray(data?.products) || !data.products.length) throw new Error('the registry sent no products');
+  const slugs = new Set();
+  for (const p of data.products) {
+    const good = text(p?.slug) && !slugs.has(p.slug) && text(p.name) && (p.zh === undefined || text(p.zh)) && text(p.descEn) && text(p.descZh) && https(p.url)
+      && text(p.status) && Object.hasOwn(data.statuses ?? {}, p.status) && text(data.statuses[p.status]);
+    if (!good) throw new Error(`registry product "${p?.slug}" lacks a public field or its status meaning`);
+    slugs.add(p.slug);
+  }
+  return data;
+}
+
+/** One exact id against the registry. Names each public field: what the registry adds later stays out until it is listed here. */
+export function resolveProduct(data, id) {
+  const p = data.products.find((e) => `product.${e.slug}` === id);
+  if (!p) return { state: 'none' };
+  return {
+    state: 'found',
+    value: { id, name: { en: p.name, zh: p.zh ?? p.name }, description: { en: p.descEn, zh: p.descZh }, status: p.status, statusMeaning: data.statuses[p.status], url: p.url },
+    label: { grade: 'registry', meaning: 'What Dawn states about its own product', checked: null,
+      basis: { en: `Entry “${p.slug}” of the Dawn product registry, read from it at most a minute ago`, zh: `Dawn product registry「${p.slug}」一項，讀自 registry，最多遲一分鐘` } },
+    source: { owner: 'Dawn product registry', url: PRODUCTS_URL, computed: false, page: null },
   };
 }
 
@@ -135,21 +168,27 @@ const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods
 const STATUS = { found: 200, refused: 200, ambiguous: 200, list: 200, none: 404, 'bad-request': 400, unreachable: 503 };
 const NEXT = {
   ambiguous: 'Not an exact name. The Oracle does not pick for you: ask again with the id of a candidate.',
-  none: `The Oracle holds no verified value for this, so it gives none. Ids of numbers: ${HOME}api/values. Ids of facts: ${FACTS_URL}`,
+  none: `The Oracle holds no verified value for this, so it gives none. Ids of numbers: ${HOME}api/values. Ids of facts: ${FACTS_URL} . Ids of products: "product." and a slug from ${PRODUCTS_URL}`,
 };
+
+/** The owners asked by exact id only. Any other question goes to DawnSci. */
+const BY_ID = [
+  { owns: isFact, name: 'OpenVehicle', url: FACTS_URL, check: checkFacts, resolve: resolveFact },
+  { owns: isProduct, name: 'Dawn product registry', url: PRODUCTS_URL, check: checkProducts, resolve: resolveProduct },
+];
 
 /** One question, answered and logged: the body every surface sends. endpoint: 'value' | 'values'. via: 'api' | 'mcp'. */
 export async function answer(endpoint, ask, { fetchFn = (...a) => fetch(...a), via }) {
   const clean = (v) => (typeof v === 'string' ? v.trim() : v == null ? '' : null); // null: not text
   const id = clean(ask.id), q = clean(ask.q);
-  const fact = endpoint === 'value' && isFact(id);
+  const owner = endpoint === 'value' ? BY_ID.find((o) => o.owns(id)) : undefined;
   let out;
   if (endpoint === 'value' && (id === null || q === null || !id === !q || id.length > MAX_Q || q.length > MAX_Q)) {
     out = { state: 'bad-request', error: `Send either id or q, as text of at most ${MAX_Q} characters.` };
   } else {
     try {
-      const data = fact ? await readSource(fetchFn, FACTS_URL, checkFacts) : await readSource(fetchFn, SOURCE_URL, checkSource);
-      if (fact) out = resolveFact(data, id);
+      const data = owner ? await readSource(fetchFn, owner.url, owner.check) : await readSource(fetchFn, SOURCE_URL, checkSource);
+      if (owner) out = owner.resolve(data, id);
       else out = endpoint === 'values'
         ? { state: 'list', values: data.values.map((v) => { const { state, ...rest } = found(v); return rest; }), refused: data.refused.map((r) => ({ ...card(r), why: r.why })) }
         : resolve(data, { id, q });
@@ -161,7 +200,7 @@ export async function answer(endpoint, ask, { fetchFn = (...a) => fetch(...a), v
   const fill = { id: crypto.randomUUID(), at: new Date().toISOString() };
   fill.logged = await log(fetchFn, fill, endpoint, via, out);
   const asked = endpoint === 'value' ? { asked: id ? { id } : { q } } : {};
-  return { format: FORMAT, ...asked, ...out, ...(NEXT[out.state] && { next: NEXT[out.state] }), attribution: attribution(fact ? 'OpenVehicle' : 'DawnSci'), fill };
+  return { format: FORMAT, ...asked, ...out, ...(NEXT[out.state] && { next: NEXT[out.state] }), attribution: attribution(owner?.name ?? 'DawnSci'), fill };
 }
 
 /** Shared entry of functions/api/value.js and functions/api/values.js. */

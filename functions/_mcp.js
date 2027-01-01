@@ -13,10 +13,10 @@ import { answer, FORMAT } from './_oracle.js';
 const MODERN = '2026-07-28';
 const LEGACY = ['2025-11-25', '2025-06-18'];
 const META = 'io.modelcontextprotocol/';
-const SERVER = { name: 'openoracle', title: 'OpenOracle', version: '1.1.0', websiteUrl: 'https://openoracle.dawnstudio.app/' };
+const SERVER = { name: 'openoracle', title: 'OpenOracle', version: '1.2.0', websiteUrl: 'https://openoracle.dawnstudio.app/' };
 const CACHE = { ttlMs: 300000, cacheScope: 'public' };
 const CAPABILITIES = { tools: {} };
-const INSTRUCTIONS = 'Verified physical constants, units and mathematics, and facts from Dawn canon, each with its label and source. Call get_value before you state one from memory. '
+const INSTRUCTIONS = 'Verified physical constants, units and mathematics, facts from Dawn canon, and what the Dawn product registry says of each Dawn product, each with its label and source. Call get_value before you state one from memory. '
   + 'Read `state` first: only "found" carries a value. On "ambiguous", ask again with a candidate id. On "refused" or "none", say so and do not fill in a value. Keep the `attribution` line when you show a value.';
 
 const text = (description) => ({ type: 'string', maxLength: 200, description });
@@ -31,17 +31,17 @@ const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint
 export const TOOLS = [
   {
     name: 'get_value', title: 'Get one verified value', annotations,
-    description: 'One physical constant, unit or mathematical constant, or one fact from Dawn canon by its OpenVehicle id, with its label (grade, basis, date checked) and source. Send either id or q. '
+    description: 'One physical constant, unit or mathematical constant, one fact from Dawn canon by its OpenVehicle id, or one Dawn product (name, description, status, address) by its registry id, with its label (grade, basis, date checked) and source. Send either id or q. '
       + 'It never guesses: an inexact name returns candidates without values, and a quantity no primary source settles is refused with the reason.',
     inputSchema: { type: 'object', additionalProperties: false, properties: {
-      id: text('Exact id: a constant, for example "c" (list_values gives every one), or a fact, for example "dawn.canon.premise" (every one: https://openvehicle.dawnstudio.app/refs.json).'),
-      q: text('A constant by its exact symbol (case-sensitive: "G" is not "g") or full name, English or Chinese. Facts answer to id only.'),
+      id: text('Exact id: a constant, for example "c" (list_values gives every one); a fact, for example "dawn.canon.premise" (every one: https://openvehicle.dawnstudio.app/refs.json); or a product, "product." and its slug, for example "product.openoracle" (every slug: https://dawnstudio.app/products.json).'),
+      q: text('A constant by its exact symbol (case-sensitive: "G" is not "g") or full name, English or Chinese. Facts and products answer to id only.'),
     } },
     outputSchema: output(['found', 'ambiguous', 'refused', 'none', 'bad-request', 'unreachable']),
   },
   {
     name: 'list_values', title: 'List every constant', annotations,
-    description: 'Every constant the Oracle holds, each with its label and source, and every quantity it refuses with the reason. Facts are not listed here.',
+    description: 'Every constant the Oracle holds, each with its label and source, and every quantity it refuses with the reason. Facts and products are not listed here.',
     inputSchema: { type: 'object', additionalProperties: false },
     outputSchema: output(['list', 'unreachable']),
   },

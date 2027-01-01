@@ -2,7 +2,7 @@
 // Live smoke of the deployed Oracle: node tests/oracle-live.mjs [base] [commit]. Exit 1 on any mismatch.
 // With a commit, first waits (up to 10 min) until the deployment reports it.
 import assert from 'node:assert/strict';
-import { SOURCE_URL, FACTS_URL, resolve, resolveFact } from '../functions/_oracle.js';
+import { SOURCE_URL, FACTS_URL, PRODUCTS_URL, resolve, resolveFact, resolveProduct } from '../functions/_oracle.js';
 
 const base = (process.argv[2] || 'https://openoracle.dawnstudio.app').replace(/\/$/, ''), sha = process.argv[3];
 const get = async (path) => { const res = await fetch(base + path, { signal: AbortSignal.timeout(20000) }); return { res, body: await res.json().catch(() => ({})) }; };
@@ -34,4 +34,22 @@ for (const id of [live[0].id, live.at(-1).id, 'dawn.canon.no-such-fact']) {
   assert.equal(r.body.fill.logged, true, `${id} was logged`);
   console.log(`ok ${id} -> ${r.body.state} ${r.body.label?.grade ?? ''} ${r.body.source?.url ?? ''} fill ${r.body.fill.id}`);
 }
+// Products: equal to the registry file, and to what OpenCanon's published client reads from it.
+const registry = await (await fetch(PRODUCTS_URL)).json();
+const client = await (await fetch('https://opencanon.dawnstudio.app/v1/canon.js')).text();
+new Function(client)(); // a classic script: it sets globalThis.OpenCanon
+const canon = await globalThis.OpenCanon.read('registry');
+assert.ok(canon.ok, `OpenCanon reads the registry: ${canon.error ?? ''}`);
+for (const id of ['product.openoracle', `product.${registry.products.find((p) => p.zh)?.slug ?? registry.products[0].slug}`, 'product.no-such-product']) {
+  const r = await get('/api/value?id=' + id), want = resolveProduct(registry, id), c = canon.value.products.find((p) => `product.${p.slug}` === id);
+  assert.equal(r.res.status, want.state === 'none' ? 404 : 200, id);
+  for (const k of Object.keys(want)) assert.deepEqual(r.body[k], want[k], `${id}: ${k}`);
+  const got = r.body.value;
+  assert.deepEqual(got && [got.name.en, got.status, got.statusMeaning, got.url, got.description.en, got.description.zh], c && [c.name, c.status, canon.value.statuses[c.status], c.url, c.descEn, c.descZh], `${id} equals OpenCanon's read`);
+  assert.equal(r.body.fill.logged, true, `${id} was logged`);
+  console.log(`ok ${id} -> ${r.body.state} ${r.body.label?.grade ?? ''} ${got?.name.en ?? ''} fill ${r.body.fill.id}`);
+}
+// The id forms of the three owners must stay apart.
+for (const id of [...source.values, ...source.refused].map((e) => e.id)) assert.ok(!id.includes('.'), `DawnSci id "${id}" holds a dot`);
+for (const r of facts.refs) assert.match(r.id, /^dawn\./);
 console.log(`live ok: ${body.values.length} values, version ${res.headers.get('x-openoracle-version')}`);

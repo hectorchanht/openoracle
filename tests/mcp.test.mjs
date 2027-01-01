@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { handle, SOURCE_URL, FACTS_URL } from '../functions/_oracle.js';
+import { handle, SOURCE_URL, FACTS_URL, PRODUCTS_URL } from '../functions/_oracle.js';
 import { handleMcp, TOOLS } from '../functions/_mcp.js';
 import { onRequest } from '../functions/mcp.js';
 
@@ -16,12 +16,14 @@ const DATA = { format: 'dawnsci.values/v1', values: [v('c', 'c', 'Speed of light
 
 const FACTS = { refs: [{ id: 'dawn.canon.premise', label: 'canon', title: L('The premise', '前提'), value: '原文', valueLang: 'zh-Hant', source: { url: 'https://dawnstudio.app/canon', section: '前提' },
   resolve: 'https://dawnstudio.app/canon#:~:text=x', taken: '2026-12-06', corrections: [] }] };
+const PRODUCTS = { statuses: { live: 'shipped and usable' }, products: [{ slug: 'one', name: 'One', status: 'live', url: 'https://one.test/', descEn: 'About one', descZh: '簡介' }] };
 
 function world({ source = 200, log = 200 } = {}) {
   const events = [];
   const fetchFn = async (url, init) => {
     if (url === SOURCE_URL) return new Response(JSON.stringify(DATA), { status: source });
     if (url === FACTS_URL) return new Response(JSON.stringify(FACTS));
+    if (url === PRODUCTS_URL) return new Response(JSON.stringify(PRODUCTS));
     events.push(...JSON.parse(init.body).batch);
     return new Response('{}', { status: log });
   };
@@ -39,7 +41,7 @@ function world({ source = 200, log = 200 } = {}) {
 }
 const same = ({ fill, ...rest }) => rest;
 
-const ASKS = [['found', { id: 'c' }], ['found', { id: 'dawn.canon.premise' }], ['none', { id: 'dawn.canon.nope' }], ['found', { q: '真空光速' }], ['refused', { id: 'hubble' }], ['ambiguous', { q: 'light' }], ['none', { q: 'newton' }], ['bad-request', {}], ['bad-request', { id: 'c', q: 'c' }]];
+const ASKS = [['found', { id: 'c' }], ['found', { id: 'dawn.canon.premise' }], ['none', { id: 'dawn.canon.nope' }], ['found', { id: 'product.one' }], ['none', { id: 'product.nope' }], ['found', { q: '真空光速' }], ['refused', { id: 'hubble' }], ['ambiguous', { q: 'light' }], ['none', { q: 'newton' }], ['bad-request', {}], ['bad-request', { id: 'c', q: 'c' }]];
 
 test('get_value gives the body of /api/value, in both eras, and only a bad call is an error', async () => {
   for (const [state, args] of ASKS) for (const era of ['legacy', 'modern']) {
