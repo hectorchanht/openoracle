@@ -3,6 +3,7 @@
 // With a commit, first waits (up to 10 min) until the deployment reports it.
 import assert from 'node:assert/strict';
 import { SOURCE_URL, FACTS_URL, PRODUCTS_URL, resolve, resolveFact, resolveProduct } from '../functions/_oracle.js';
+import { room } from './room.mjs';
 
 const base = (process.argv[2] || 'https://openoracle.dawnstudio.app').replace(/\/$/, ''), sha = process.argv[3];
 const get = async (path) => { const res = await fetch(base + path, { signal: AbortSignal.timeout(20000) }); return { res, body: await res.json().catch(() => ({})) }; };
@@ -13,6 +14,7 @@ for (let i = 0; sha; i++) {
   assert.ok(i < 40, `the deployment never reported ${sha} (last: ${seen})`);
   await new Promise((r) => setTimeout(r, 15000));
 }
+await room(base, 25);
 const source = await (await fetch(SOURCE_URL)).json();
 const { res, body } = await get('/api/values');
 assert.equal(res.status, 200);
@@ -48,6 +50,20 @@ for (const id of ['product.openoracle', `product.${registry.products.find((p) =>
   assert.deepEqual(got && [got.name.en, got.status, got.statusMeaning, got.url, got.description.en, got.description.zh], c && [c.name, c.status, canon.value.statuses[c.status], c.url, c.descEn, c.descZh], `${id} equals OpenCanon's read`);
   assert.equal(r.body.fill.logged, true, `${id} was logged`);
   console.log(`ok ${id} -> ${r.body.state} ${r.body.label?.grade ?? ''} ${got?.name.en ?? ''} fill ${r.body.fill.id}`);
+}
+// Corrections: each owner's queue is open to read, and GitHub carries the longest report through its login.
+for (const [id, repo] of [['c', 'dawnsci'], [live[0].id, 'openvehicle'], ['product.openoracle', 'dawn-studio']]) {
+  let r;
+  for (let n = 400; n > 0; n -= 50) { // the longest claim that is taken
+    r = await get('/api/correction?' + new URLSearchParams({ id, claim: '光'.repeat(n), source: 'https://example.org/' }));
+    if (r.res.status === 200) break;
+  }
+  assert.deepEqual([r.res.status, r.body.state, r.body.fill.logged], [200, 'ready', true], id);
+  const [form, queue] = await Promise.all([r.body.send, r.body.owner.queue].map((u) => fetch(u, { signal: AbortSignal.timeout(20000) })));
+  const back = new URL(new URL(form.url).searchParams.get('return_to') ?? form.url);
+  assert.deepEqual([form.status, back.pathname, back.searchParams.get('body')], [200, `/hectorchanht/${repo}/issues/new`, r.body.report.body], `${id}: the login comes back to the whole report`);
+  assert.deepEqual([queue.status, new URL(queue.url).pathname], [200, `/hectorchanht/${repo}/issues`], `${id}: the queue is public`);
+  console.log(`ok correction ${id} -> ${repo}, link of ${r.body.send.length} characters, fill ${r.body.fill.id}`);
 }
 // The id forms of the three owners must stay apart.
 for (const id of [...source.values, ...source.refused].map((e) => e.id)) assert.ok(!id.includes('.'), `DawnSci id "${id}" holds a dot`);

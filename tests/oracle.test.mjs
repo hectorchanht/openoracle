@@ -217,6 +217,62 @@ test('the registry down or malformed: no product, and the other owners still ans
   assert.doesNotThrow(() => checkProducts(PRODUCTS()));
 });
 
+const ask = (more) => '/api/correction?' + new URLSearchParams({ id: 'c', claim: 'It is 1.', source: 'https://example.org/c', ...more });
+
+test('a correction becomes a report in the queue of the owner of the value, and is not called sent', async () => {
+  for (const [id, repo, name, now] of [['c', 'dawnsci', 'DawnSci', '299 792 458 u'], ['hubble', 'dawnsci', 'DawnSci', 'refused: Measurements disagree.'], ['dawn.canon.plain', 'openvehicle', 'OpenVehicle', '原文 plain'],
+    ['product.two', 'dawn-studio', 'Dawn product registry', 'Name two, status "building": About two']]) {
+    const fill = '002be55e-c999-4258-80a6-92fe5f031e70', w = world(), { status, body } = await w.get(ask({ id, fill, claim: 'Line one & 光\nline #2', source: 'https://example.org/a?b=1&c=光' }));
+    assert.deepEqual([status, body.state, body.sent, body.owner.name], [200, 'ready', false, name], id);
+    const send = new URL(body.send);
+    assert.equal(send.origin + send.pathname, `https://github.com/hectorchanht/${repo}/issues/new`);
+    assert.deepEqual(Object.fromEntries(send.searchParams), body.report, 'the link carries the whole report');
+    assert.ok(body.report.title.startsWith(`[correction] ${id}: `));
+    for (const part of [`\`${id}\``, now, '> Line one & 光\n> line #2', 'https://example.org/a?b=1&c=%E5%85%89', fill]) assert.ok(body.report.body.includes(part), `${id}: ${part}`);
+    const queue = new URL(body.owner.queue);
+    assert.equal(queue.origin + queue.pathname, `https://github.com/hectorchanht/${repo}/issues`);
+    assert.match(queue.searchParams.get('q'), /\[correction\]/);
+    assert.match(body.next, /^Not sent yet/);
+    assert.equal(w.reads.length, 1, 'reads the owner only');
+  }
+});
+
+test('a correction is logged by value id, without its claim or source', async () => {
+  const w = world(), { body } = await w.get(ask({ claim: 'SECRETCLAIM', source: 'https://secret.example/' }));
+  assert.equal(w.events.length, 1);
+  assert.deepEqual([w.events[0].event, w.events[0].properties.value_id, w.events[0].properties.state, body.fill.logged], ['oracle_correction', 'c', 'ready', true]);
+  assert.doesNotMatch(JSON.stringify(w.events), /secret/i);
+});
+
+test('a correction without an id, a claim or a web source gets no link', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const none = ({ body }) => assert.deepEqual([body.send, body.report, body.owner], [undefined, undefined, undefined]);
+  for (const more of [{ id: '' }, { id: 'x'.repeat(201) }, { claim: ' ' }, { claim: 'x'.repeat(1001) }, { source: '' }, { source: 'a book' }, { source: 'javascript:alert(1)' }, { fill: 'x' }, { claim: '光'.repeat(1000) }]) {
+    const r = await world().get(ask(more)); assert.equal(r.status, 400, JSON.stringify(more).slice(0, 60)); none(r);
+  }
+  for (const id of ['nope', 'dawn.canon.nope', 'product.nope', 'G']) { const r = await world().get(ask({ id })); assert.deepEqual([r.status, r.body.state], [404, 'none'], id); none(r); }
+  const down = await world({ source: 'down' }).get(ask()); assert.deepEqual([down.status, down.body.state], [503, 'unreachable']); none(down);
+});
+
+test('no link is longer than GitHub login carries back', async () => {
+  for (let n = 1, last = 200; n <= 1000; n += 9) {
+    const { status, body } = await world().get(ask({ claim: '光'.repeat(n) }));
+    if (status === 200) { assert.equal(last, 200); assert.ok(encodeURIComponent(body.send).length <= 6000, `${n}`); }
+    last = status;
+  }
+  assert.equal((await world().get(ask({ claim: '光'.repeat(200) }))).status, 200, 'an ordinary Chinese claim fits');
+});
+
+test('the form on the page sends what the API takes, in both languages', () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8'), I = JSON.parse(/const I=(\{.*\});\n/.exec(html)[1]);
+  for (const l of ['en', 'zh']) {
+    const form = /<form class="fix" action="\/api\/correction">[\s\S]*?<\/form>/.exec(I[l].sections)[0];
+    assert.deepEqual([...form.matchAll(/ name="(\w+)"/g)].map((m) => m[1]), ['id', 'claim', 'source'], l);
+    for (const [, id] of form.matchAll(/ id="(fix-\w+)" name/g)) assert.ok(form.includes(`<label for="${id}">`), id);
+  }
+  assert.ok(fs.existsSync(new URL('../functions/api/correction.js', import.meta.url)));
+});
+
 test('bad requests are refused: neither, both, too long, wrong method', async () => {
   const { get } = world();
   for (const p of ['', '?id=', '?id=c&q=c', '?q=' + 'x'.repeat(201)]) assert.equal((await get('/api/value' + p)).status, 400, p);
@@ -240,7 +296,7 @@ test('the page, llms.txt and publish config match the API', () => {
   const html = read('index.html'), llms = read('llms.txt');
   const I = JSON.parse(/const I=(\{.*\});\n/.exec(html)[1]);
   for (const [name, s] of [['static page', html.split('<script>')[0]], ['en', I.en.sections], ['zh', I.zh.sections], ['llms.txt', llms]])
-    for (const p of ['/api/value?id=', '/api/value?id=dawn.', '/api/value?id=product.', '/api/value?q=', '/api/values', FACTS_URL, PRODUCTS_URL]) assert.ok(s.includes(p), `${name} documents ${p}`);
+    for (const p of ['/api/value?id=', '/api/value?id=dawn.', '/api/value?id=product.', '/api/value?q=', '/api/values', '/api/correction?id=', FACTS_URL, PRODUCTS_URL]) assert.ok(s.includes(p), `${name} documents ${p}`);
   assert.ok(html.split('<script>')[0].includes(I.en.sections) && html.includes(`<strong id="status">${I.en.status}</strong>`), 'static English equals the switch');
   assert.match(I.en.status, /v0/); assert.match(I.zh.status, /v0/);
   assert.doesNotMatch(html, /first release in preparation|首個版本準備中/);

@@ -11,6 +11,7 @@ Call it before you state a constant or a fact about Dawn from memory.
 - `GET https://openoracle.dawnstudio.app/api/value?id=product.<slug>`: one Dawn product by its exact registry slug, for example `?id=product.openoracle`. Every slug: https://dawnstudio.app/products.json.
 - `GET https://openoracle.dawnstudio.app/api/value?q=<text>`: one constant by its exact symbol (case-sensitive: `G` is not `g`) or its full name, English or Chinese.
 - `GET https://openoracle.dawnstudio.app/api/values`: every constant and every refusal, with ids.
+- `GET https://openoracle.dawnstudio.app/api/correction?id=<id>&claim=<text>&source=<link>`: a report for the owner of a value that is wrong. See Corrections.
 
 ## MCP
 
@@ -18,6 +19,7 @@ Remote MCP server: `https://openoracle.dawnstudio.app/mcp` (Streamable HTTP, sta
 
 - `get_value` takes `id` or `q` and returns the same body as `/api/value`.
 - `list_values` takes nothing and returns the same body as `/api/values`.
+- `prepare_correction` takes `id`, `claim`, `source` and, if you have it, `fill`, and returns the same body as `/api/correction`.
 
 `refused`, `none` and `ambiguous` are normal results. `isError` is true only for `bad-request` and `unreachable`.
 
@@ -35,9 +37,18 @@ Answers are JSON, `format: "openoracle.fill/v1"`. Read `state` first:
 
 Keep the `attribution` line when you show a value.
 
+## Corrections
+
+The Oracle owns no value, so it changes none. It writes a report for the owner, and a person files it on GitHub under their own account, in the public issues of the repo that owns the value: DawnSci for numbers, OpenVehicle for facts, dawn-studio for the product registry.
+
+- Send `id` (exact), `claim` (what is wrong and what is right, at most 1000 characters), `source` (an http or https link that shows it) and, if you have it, `fill` (the `fill.id` of the answer).
+- The answer is JSON, `format: "openoracle.correction/v1"`. `state: "ready"` (200) carries `sent: false`, `owner {name, queue}`, `report {title, body}` and `send`.
+- Give the user the `send` link. Nothing is sent until they open it and create the issue, so do not say that it was. The issue number GitHub then shows is the proof that the owner has it. `owner.queue` lists every correction sent to that owner.
+- `none` (404), `bad-request` (400, also when the report is too long for one link), `rate-limited` (429) and `unreachable` (503) carry no link.
+
 ## Log
 
-Every answer above, except `rate-limited`, is logged as one event under `fill.id`: the state, the id of the value answered, its grade and source, and the time. The log does not hold the text you asked or your IP address. `fill.logged` is `false` when the log could not be reached.
+Every answer above, except `rate-limited`, is logged as one event under `fill.id`: the state, the id of the value answered, its grade and source, and the time. The log does not hold the text you asked, the claim or source of a correction, or your IP address. `fill.logged` is `false` when the log could not be reached.
 
 ## Siblings
 

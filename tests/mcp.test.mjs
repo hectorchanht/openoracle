@@ -54,6 +54,19 @@ test('get_value gives the body of /api/value, in both eras, and only a bad call 
   }
 });
 
+test('prepare_correction gives the body of /api/correction, and only a bad call is an error', async () => {
+  const good = { id: 'c', claim: 'It is wrong.', source: 'https://example.org/c' };
+  for (const [state, args] of [['ready', good], ['none', { ...good, id: 'nope' }], ['bad-request', { ...good, source: 'a book' }], ['bad-request', { ...good, claim: 7 }], ['bad-request', {}]]) for (const era of ['legacy', 'modern']) {
+    const w = world(), { body } = await w[era]('tools/call', { name: 'prepare_correction', arguments: args }), r = body.result, name = `${era} ${JSON.stringify(args)}`;
+    assert.deepEqual([r.structuredContent.state, r.isError], [state, state === 'bad-request'], name);
+    if (args.claim !== 7) assert.deepEqual(same(r.structuredContent), same(await w.api('correction?' + new URLSearchParams(args))), name);
+    assert.deepEqual([w.events[0].event, w.events[0].properties.via], ['oracle_correction', 'mcp'], name);
+    const schema = TOOLS.find((t) => t.name === 'prepare_correction').outputSchema;
+    for (const k of schema.required) assert.ok(k in r.structuredContent, `${name}: ${k}`);
+    assert.equal(r.structuredContent.format, schema.properties.format.const);
+  }
+});
+
 test('list_values gives the body of /api/values', async () => {
   const w = world(), { body } = await w.legacy('tools/call', { name: 'list_values' });
   assert.equal(body.result.structuredContent.values.length, 2);
@@ -107,7 +120,7 @@ test('2026-07-28: discover and tools/list carry the required fields; unknown met
   const d = (await modern('server/discover')).body.result, t = (await modern('tools/list')).body.result;
   assert.deepEqual(d.supportedVersions, [V, '2025-11-25', '2025-06-18']);
   for (const r of [d, t]) assert.deepEqual([r.resultType, r.cacheScope, r.ttlMs > 0, r._meta[M + 'serverInfo'].name], ['complete', 'public', true, 'openoracle']);
-  assert.deepEqual(t.tools.map((x) => [x.name, x.annotations.readOnlyHint]), [['get_value', true], ['list_values', true]]);
+  assert.deepEqual(t.tools.map((x) => [x.name, x.annotations.readOnlyHint]), [['get_value', true], ['list_values', true], ['prepare_correction', true]]);
   for (const m of ['ping', 'initialize', 'resources/list']) {
     const r = await modern(m);
     assert.deepEqual([r.status, r.body.error.code, r.body.id], [404, -32601, 'a'], m);

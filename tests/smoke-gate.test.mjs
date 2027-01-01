@@ -66,7 +66,7 @@ for (const [name, [expected, plant]] of Object.entries(FAULTS)) {
 
 test('repo mode goes red: nearly empty page', async (t) => {
   const dir = copySite(t);
-  edit(dir, /<div id="sections">[\s\S]*?<\/div>/g, '<div id="sections"></div>');
+  edit(dir, /<div id="sections">[\s\S]*?<\/section>\s*<\/div>/g, '<div id="sections"></div>');
   const r = await check(dir, '--no-live');
   assert.ok(r.failed.includes('text'));
   assert.equal(r.code, 1);

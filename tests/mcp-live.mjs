@@ -4,6 +4,7 @@
 // v2 speaks 2026-07-28, v1 speaks 2025-11-25. Both must give what /api/value and /api/values give, logged.
 // With a commit, first waits (up to 2 min) until /mcp reports it five times in a row: a rollout answers from old and new for a while.
 import assert from 'node:assert/strict';
+import { room } from './room.mjs';
 import * as v2 from '@modelcontextprotocol/client';
 import { Client as V1Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport as V1Transport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -24,8 +25,10 @@ for (let i = 0, streak = 0; sha && streak < 5; i++) {
 }
 const api = async (path) => (await fetch(base + path, { signal: AbortSignal.timeout(20000) })).json();
 const same = ({ fill, ...rest }) => rest;
+await room(base, 50);
 const ASKS = [[{ id: 'c' }, 'found'], [{ id: 'dawn.canon.premise' }, 'found'], [{ id: 'product.openoracle' }, 'found'], [{ q: 'G' }, 'found'], [{ q: '圓周率' }, 'found'], [{ q: 'speed of light' }, 'ambiguous'], [{ id: 'hubble' }, 'refused'], [{ q: 'newton' }, 'none']];
 const want = await Promise.all(ASKS.map(([args]) => api('/api/value?' + new URLSearchParams(args)))), list = await api('/api/values');
+const FIX = { id: 'c', claim: 'A live check; not a correction.', source: 'https://example.org/' }, report = await api('/api/correction?' + new URLSearchParams(FIX));
 const info = { name: 'openoracle-live-check', version: '1.0.0' };
 
 for (const [label, client, transport] of [
@@ -34,7 +37,7 @@ for (const [label, client, transport] of [
 ]) {
   await client.connect(transport);
   assert.equal(client.getServerVersion()?.name, 'openoracle', label);
-  assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ['get_value', 'list_values'], label);
+  assert.deepEqual((await client.listTools()).tools.map((t) => t.name), ['get_value', 'list_values', 'prepare_correction'], label);
   for (const [i, [args, state]] of ASKS.entries()) {
     const r = await client.callTool({ name: 'get_value', arguments: args }), got = r.structuredContent, name = `${label} ${JSON.stringify(args)}`;
     assert.deepEqual([got.state, r.isError, got.fill.logged], [state, false, true], name);
@@ -45,6 +48,9 @@ for (const [label, client, transport] of [
   assert.deepEqual(same(all), same(list), `${label} list_values equals /api/values`);
   assert.equal(all.fill.logged, true, label);
   assert.equal((await client.callTool({ name: 'get_value', arguments: {} })).isError, true, `${label}: a call without id or q is an error`);
+  const fix = (await client.callTool({ name: 'prepare_correction', arguments: FIX })).structuredContent;
+  assert.deepEqual([fix.state, fix.sent, fix.fill.logged], ['ready', false, true], label);
+  assert.deepEqual(same(fix), same(report), `${label} prepare_correction equals /api/correction`);
   await client.close();
   console.log(`mcp live ok: ${label}, ${all.values.length} values`);
 }

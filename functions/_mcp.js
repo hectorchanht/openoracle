@@ -1,6 +1,6 @@
 /* MCP for the Oracle: POST /mcp, Streamable HTTP, stateless, one JSON answer per request.
- * Protocol only. Both tools return the body of answer() in _oracle.js, so they give what /api/value and
- * /api/values give, and each call is logged the same way.
+ * Protocol only. The tools return the bodies of answer() and prepareCorrection() in _oracle.js, so they
+ * give what /api/value, /api/values and /api/correction give, and each call is logged the same way.
  * Two eras on one endpoint (MCP specification 2026-07-28, "Versioning"):
  *   - 2026-07-28: no handshake; each request names its version in _meta and repeats it in the headers.
  *   - 2025-11-25 and 2025-06-18: `initialize` first. No session is made, so nothing is kept between calls.
@@ -8,22 +8,23 @@
  * request make many logged answers.
  * Origin is not restricted, on purpose: the endpoint is public, read-only and has no login to steal.
  */
-import { answer, FORMAT } from './_oracle.js';
+import { answer, prepareCorrection, FORMAT, CORRECTION_FORMAT } from './_oracle.js';
 
 const MODERN = '2026-07-28';
 const LEGACY = ['2025-11-25', '2025-06-18'];
 const META = 'io.modelcontextprotocol/';
-const SERVER = { name: 'openoracle', title: 'OpenOracle', version: '1.2.0', websiteUrl: 'https://openoracle.dawnstudio.app/' };
+const SERVER = { name: 'openoracle', title: 'OpenOracle', version: '1.3.0', websiteUrl: 'https://openoracle.dawnstudio.app/' };
 const CACHE = { ttlMs: 300000, cacheScope: 'public' };
 const CAPABILITIES = { tools: {} };
 const INSTRUCTIONS = 'Verified physical constants, units and mathematics, facts from Dawn canon, and what the Dawn product registry says of each Dawn product, each with its label and source. Call get_value before you state one from memory. '
-  + 'Read `state` first: only "found" carries a value. On "ambiguous", ask again with a candidate id. On "refused" or "none", say so and do not fill in a value. Keep the `attribution` line when you show a value.';
+  + 'Read `state` first: only "found" carries a value. On "ambiguous", ask again with a candidate id. On "refused" or "none", say so and do not fill in a value. Keep the `attribution` line when you show a value. '
+  + 'If the user has a source that shows a value is wrong, call prepare_correction and give the user its `send` link: nothing is sent until a person files it there.';
 
-const text = (description) => ({ type: 'string', maxLength: 200, description });
-const output = (states) => ({
-  type: 'object', required: ['format', 'state', 'attribution', 'fill'],
+const text = (description, maxLength = 200) => ({ type: 'string', maxLength, description });
+const output = (states, format = FORMAT) => ({
+  type: 'object', required: ['format', 'state', ...(format === FORMAT ? ['attribution'] : []), 'fill'],
   properties: {
-    format: { const: FORMAT }, state: { enum: states }, attribution: { type: 'string' },
+    format: { const: format }, state: { enum: states }, attribution: { type: 'string' },
     fill: { type: 'object', required: ['id', 'at', 'logged'], properties: { id: { type: 'string' }, at: { type: 'string' }, logged: { type: 'boolean' } } },
   },
 });
@@ -45,8 +46,23 @@ export const TOOLS = [
     inputSchema: { type: 'object', additionalProperties: false },
     outputSchema: output(['list', 'unreachable']),
   },
+  {
+    name: 'prepare_correction', title: 'Prepare a correction', annotations,
+    description: 'Writes a report for the owner of one value that looks wrong. It sends nothing and changes nothing: on "ready", give the user the `send` link. They read the report and file it on GitHub under their own account, where it is public. Do not say it was sent.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['id', 'claim', 'source'], properties: {
+      id: text('Exact id of the value, as in get_value.'),
+      claim: text('What is wrong and what is right, in the words of the user.', 1000),
+      source: { type: 'string', description: 'Web link, http or https, that shows the claim is right.' },
+      fill: text('Optional: the fill.id of the answer that is wrong.'),
+    } },
+    outputSchema: output(['ready', 'none', 'bad-request', 'unreachable'], CORRECTION_FORMAT),
+  },
 ];
-const ENDPOINT = { get_value: 'value', list_values: 'values' };
+const CALL = {
+  get_value: (args, by) => answer('value', args, by),
+  list_values: (args, by) => answer('values', args, by),
+  prepare_correction: prepareCorrection,
+};
 
 const CORS = {
   'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, OPTIONS',
@@ -77,9 +93,9 @@ function modernFault({ method, params }, headers) {
 const unsupported = (requested) => fault(400, -32022, 'Unsupported protocol version', { supported: [MODERN, ...LEGACY], requested });
 
 async function callTool({ name, arguments: args = {} }, fetchFn) {
-  if (!Object.hasOwn(ENDPOINT, name ?? '')) return fault(200, -32602, `Unknown tool: ${name}`);
+  if (!Object.hasOwn(CALL, name ?? '')) return fault(200, -32602, `Unknown tool: ${name}`);
   if (!isObject(args)) return fault(200, -32602, 'Invalid params: arguments must be an object');
-  const body = await answer(ENDPOINT[name], args, { fetchFn, via: 'mcp' });
+  const body = await CALL[name](args, { fetchFn, via: 'mcp' });
   // "refused", "none" and "ambiguous" are answers. Only a bad call or an unread source is an error.
   return { result: { content: [{ type: 'text', text: JSON.stringify(body) }], structuredContent: body, isError: 'error' in body } };
 }
